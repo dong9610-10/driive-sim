@@ -66,9 +66,10 @@ export function killTree(child) {
   const arg = child.spawnargs?.find(value => value.startsWith('--user-data-dir='));
   const dir = arg?.slice('--user-data-dir='.length);
   if (profiles.has(dir)) {
+    // One bounded cleanup attempt per profile, even when both reap() and the exit hook run.
+    profiles.delete(dir);
     try {
-      rmSync(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 100});
-      profiles.delete(dir);
+      rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 100});
     } catch (e) {
       console.error(`Could not remove temporary Chrome profile ${dir}: ${e.message}`);
     }

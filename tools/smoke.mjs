@@ -13,7 +13,8 @@ import {CHROME, ANGLE, profileDir, killTree} from './chrome.mjs';
 const PORT = 9900 + Math.floor((Date.now ? 0 : 0)) + Math.floor(process.pid % 90);
 
 let build, preview, chrome;
-// Install cleanup before starting either build or preview, including during startup and Ctrl-C.
+// Register before startup: crashes and Ctrl-C must also reap Chrome and preview. A stuck Chrome
+// may ignore a polite shutdown, so killTree uses a forced termination for our child processes.
 const reap = () => { killTree(chrome); killTree(preview); killTree(build); };
 process.on('exit', reap);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { reap(); process.exit(130); });
