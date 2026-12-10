@@ -617,10 +617,13 @@ export function buildSignals(world, placed = []) {
           const s = (m[0] - node.x) * vx + (m[1] - node.y) * vy, lat = (m[0] - node.x) * rx + (m[1] - node.y) * ry;
           const armLen = Math.abs(lat - lane) + 0.4;
           if (s < -3 || armLen > SIG_ARM_MAX + 3) continue;          // 운전자 앞쪽, 팔이 닿는 범위
-          const cost = Math.abs(s - d) + armLen;
-          if (!best || cost < best.cost) best = {cost, mast: m, armLen, ...headAt(m[0], m[1], lat, armLen), own: false};
+          const h = headAt(m[0], m[1], lat, armLen);
+          // 공유 기둥도 운전자 시야를 본다: 가리지 않는 기둥을 먼저, 모두 가리면 가장 싼 것을 쓰고 blocked로 센다.
+          const seen = !sightBlocked(world, eye, [h.hx, h.hy]);
+          const cost = Math.abs(s - d) + armLen + (seen ? 0 : 1000);
+          if (!best || cost < best.cost) best = {cost, seen, mast: m, armLen, ...h, own: false};
         }
-        if (best) { pick = best; shared++; } else { dropped++; droppedAt.push(a.nodeId + '/' + a.edgeId); continue; }
+        if (best) { pick = best; shared++; if (!best.seen) blocked++; } else { dropped++; droppedAt.push(a.nodeId + '/' + a.edgeId); continue; }
       }
       if (pick.own) { masts.push(pick.mast); junctionMasts.push(pick.mast); }
       heads.push({slot: 2 * li + a.group, nodeId: a.nodeId, edgeId: a.edgeId, x: pick.hx, y: pick.hy,
