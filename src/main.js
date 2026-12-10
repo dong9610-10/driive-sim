@@ -61,7 +61,7 @@ const world = buildWorld(city, findel)
 world.findel = findel
 configureTerrain(world)
 world.parcels = city.parcels ?? []     // cut by tools/parcels.mjs; the land under everything
-const signals = createSignals(world)  // inferred candidates remain off until display is ready
+const signals = createSignals(world, {extra: true})
 world.signalState = signals          // available while the renderer builds directional heads
 
 // S3: the simulation starts reading the terrain. groundAt takes WORLD MAP coordinates with +y
