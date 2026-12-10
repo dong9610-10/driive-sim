@@ -492,43 +492,106 @@ export function buildCathedral(world) {
   return g;
 }
 
-// --- traffic signal heads: pole + housing + one lamp whose colour the simulation drives ----
+// --- 방향별 신호등: 진입로마다 건너편 우측 모서리에 가로형 3구 신호등 ---------------------------
+// 위상은 시뮬레이션이 정한다(INTERFACES.md §5). 여기서는 world.signalState.list로 신호등을 세우고
+// 매 프레임 lights(교차로 인덱스 × 2 + 그룹, 0 빨강·1 노랑·2 초록)를 읽어 바뀐 신호등의 등만 다시 칠한다.
+// 한국식 배치: 정지선 쪽이 아니라 교차로 건너편, 진행 방향 오른쪽 보도에 기둥을 세우고 팔을 차로 위로 뻗어
+// 진입 차량을 마주 보게 한다. 빨강이 운전자 기준 왼쪽, 초록이 오른쪽이다.
+const SIG_POLE_H = 6.2, SIG_ARM_Y = 5.75, SIG_LAMP_DX = 0.42;
+const SIG_LIT = [[1.0, 0.10, 0.06], [1.0, 0.62, 0.04], [0.08, 1.0, 0.62]];   // 빨강, 노랑, 초록(청록 계열)
+const SIG_DIM = 0.07;
 export function buildSignals(world) {
-  const n = world.signals?.length ?? 0;
-  if (!n) return {group: new THREE.Group(), setPhase: () => {}};
-  const poleG = new THREE.CylinderGeometry(0.06, 0.08, 3.4, 6); poleG.translate(0, 1.7, 0);
-  const headG = new THREE.BoxGeometry(0.26, 0.72, 0.2); headG.translate(0, 3.1, 0);
-  const lampG = new THREE.SphereGeometry(0.09, 8, 6); lampG.translate(0, 3.1, 0.12);
-  const poles = new THREE.InstancedMesh(poleG, new THREE.MeshLambertMaterial({color: 0x3a3e45}), n);
-  const heads = new THREE.InstancedMesh(headG, new THREE.MeshLambertMaterial({color: 0x22252b}), n);
-  const lamps = new THREE.InstancedMesh(lampG, new THREE.MeshBasicMaterial({color: 0xffffff}), n);
-  const m = new THREE.Matrix4(), c = new THREE.Color();
-  const COLOURS = [0xd0342c, 0xe8a13a, 0x3fbf5a]; // red, amber, green
-  // OSM puts a traffic_signals node in the MIDDLE of the junction it governs, which is where the
-  // logic wants it and the last place the mast should stand: 270 of these 285 were sitting in a live
-  // carriageway, and a signal pole in the middle of a crossroads is the most conspicuous version of
-  // an object in the road. So the mast is shoved to the nearest kerb and turned to face back at the
-  // junction, while `world.signals` keeps the original point — the simulation indexes phases by
-  // position in that array and pairs each one with its node, so the data must not move.
-  let masts = 0;
-  world.signals.forEach((p, i) => {
-    const spot = shoveClear(world, p[0], p[1], 0.4) ?? p;
-    if (spot !== p) masts++;
-    // Heads point at the junction centre. A mast on the kerb facing nowhere reads as a lamp post.
-    const rot = Math.atan2(p[0] - spot[0], -(p[1] - spot[1]));
-    m.makeRotationY(rot).setPosition(spot[0], gy(spot), -spot[1]);
-    poles.setMatrixAt(i, m); heads.setMatrixAt(i, m); lamps.setMatrixAt(i, m);
-    c.set(COLOURS[2]); lamps.setColorAt(i, c);
+  const state = world.signalState;
+  const list = state?.list ?? [];
+  const heads = [];   // {slot: 2*listIndex+group, x, y, ux, uy (진입 차량 쪽을 향하는 방향), mast:[x,y], armLen}
+  list.forEach((j, li) => {
+    for (const a of j.approaches) {
+      if (!a.inbound) continue;
+      const node = world.nodes[a.nodeId], edge = world.edges[a.edgeId];
+      if (!node || !edge) continue;
+      const far = edge.a === node.id ? edge.pts[1] : edge.pts[edge.pts.length - 2];
+      let ux = far[0] - node.x, uy = far[1] - node.y;
+      const ul = Math.hypot(ux, uy) || 1; ux /= ul; uy /= ul;
+      const vx = -ux, vy = -uy;            // 진입 차량의 진행 방향
+      const rx = vy, ry = -vx;             // 진행 방향 오른쪽
+      // 교차로 건너편까지의 거리: 묶인 노드들의 진행 방향 범위 + 교차 도로 반폭 + 보도.
+      let reach = 0;
+      for (const b of j.approaches) {
+        const n = world.nodes[b.nodeId];
+        reach = Math.max(reach, (n.x - node.x) * vx + (n.y - node.y) * vy);
+      }
+      let cross = 0;
+      for (const b of j.approaches) if (b.group !== a.group) cross = Math.max(cross, (world.edges[b.edgeId]?.width ?? 8) / 2);
+      if (!cross) cross = 5;
+      const d = reach + cross + 2.5;
+      const half = (edge.width ?? 8) / 2;
+      // 진입 차선의 가운데: 양방향이면 오른쪽 절반의 가운데, 일방이면 도로 가운데.
+      const lane = edge.oneway ? 0 : half / 2;
+      const off = half + 1.3;
+      const mast = [node.x + vx * d + rx * off, node.y + vy * d + ry * off];
+      const armLen = Math.min(9, Math.max(2, off - lane + 0.4));
+      const hx = mast[0] - rx * (armLen - 0.6), hy = mast[1] - ry * (armLen - 0.6);
+      heads.push({slot: 2 * li + a.group, nodeId: a.nodeId, edgeId: a.edgeId, x: hx, y: hy, ux, uy, rx, ry, mast, armLen});
+    }
   });
-  console.info(`traffic signals: ${masts} of ${n} masts moved from the junction centre to a kerb`);
-  window.__props = Object.assign(window.__props ?? {}, {signalMasts: masts, signals: n});
-  poles.castShadow = true;
-  const group = new THREE.Group(); group.add(poles, heads, lamps);
-  // The simulation owns phases: it calls setPhase(i, 0|1|2) whenever a head changes.
-  const setPhase = (i, phase) => {
-    c.set(COLOURS[phase] ?? COLOURS[2]);
-    lamps.setColorAt(i, c);
-    lamps.instanceColor.needsUpdate = true;
+  const n = heads.length;
+  if (!n) return {group: new THREE.Group(), update: () => {}};
+
+  const poleG = new THREE.CylinderGeometry(0.1, 0.13, SIG_POLE_H, 8); poleG.translate(0, SIG_POLE_H / 2, 0);
+  const armG = new THREE.BoxGeometry(1, 0.13, 0.13); armG.translate(0.5, 0, 0);
+  const headG = new THREE.BoxGeometry(1.36, 0.44, 0.3);
+  const lampG = new THREE.CircleGeometry(0.15, 14); lampG.translate(0, 0, 0.152);
+  const metal = new THREE.MeshLambertMaterial({color: 0x5b5f66});
+  const poles = new THREE.InstancedMesh(poleG, metal, n);
+  const arms = new THREE.InstancedMesh(armG, metal, n);
+  const housings = new THREE.InstancedMesh(headG, new THREE.MeshLambertMaterial({color: 0x1d1f23}), n);
+  const lamps = new THREE.InstancedMesh(lampG, new THREE.MeshBasicMaterial({toneMapped: false}), n * 3);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+  heads.forEach((h, i) => {
+    const base = gy(h.mast);
+    m.makeTranslation(h.mast[0], base, -h.mast[1]); poles.setMatrixAt(i, m);
+    // 팔: 기둥에서 차로 쪽(진행 방향 왼쪽)으로. 로컬 +X를 월드 (-rx, 0, ry) 방향으로 돌린다.
+    q.setFromAxisAngle(up, Math.atan2(-h.ry, -h.rx));
+    s.set(h.armLen, 1, 1);
+    m.compose(p.set(h.mast[0], base + SIG_ARM_Y, -h.mast[1]), q, s); arms.setMatrixAt(i, m);
+    // 등 앞면(로컬 +Z)이 진입 차량 쪽(u)을 보게 한다.
+    q.setFromAxisAngle(up, Math.atan2(h.ux, -h.uy));
+    s.set(1, 1, 1);
+    const hyw = base + SIG_ARM_Y - 0.36;
+    m.compose(p.set(h.x, hyw, -h.y), q, s); housings.setMatrixAt(i, m);
+    // 운전자 기준 왼쪽 = 진행 방향 오른쪽의 반대. 빨강(0)이 왼쪽, 초록(2)이 오른쪽.
+    for (let k = 0; k < 3; k++) {
+      const o = (k - 1) * SIG_LAMP_DX;
+      m.compose(p.set(h.x + h.rx * o, hyw, -(h.y + h.ry * o)), q, s);
+      lamps.setMatrixAt(i * 3 + k, m);
+    }
+  });
+  poles.castShadow = arms.castShadow = housings.castShadow = true;
+
+  const shown = new Int8Array(n).fill(-1);
+  const paint = (i, light) => {
+    for (let k = 0; k < 3; k++) {
+      const [r, g, b] = SIG_LIT[k], f = k === light ? 1 : SIG_DIM;
+      lamps.setColorAt(i * 3 + k, c.setRGB(r * f, g * f, b * f));
+    }
+    shown[i] = light;
   };
-  return {group, setPhase};
+  const lights = state.lights;
+  for (let i = 0; i < n; i++) paint(i, lights[heads[i].slot]);
+  const update = () => {
+    let dirty = false;
+    for (let i = 0; i < n; i++) {
+      const l = lights[heads[i].slot];
+      if (l !== shown[i]) { paint(i, l); dirty = true; }
+    }
+    if (dirty) lamps.instanceColor.needsUpdate = true;
+  };
+  console.info(`traffic signals: ${n} heads on ${list.length} junctions`);
+  window.__props = Object.assign(window.__props ?? {}, {signalHeads: n, signals: list.length});
+  // 검증용: 신호등 i의 위치·방향·현재 표시 색을 렌더러 쪽에서 그대로 꺼내 볼 수 있게.
+  const debug = () => heads.map((h, i) => ({slot: h.slot, nodeId: h.nodeId, edgeId: h.edgeId, mast: h.mast, x: h.x, y: h.y, ux: h.ux, uy: h.uy, shown: shown[i]}));
+  const group = new THREE.Group(); group.add(poles, arms, housings, lamps);
+  group.name = 'signals'; group.userData.debug = debug;
+  return {group, update, debug};
 }

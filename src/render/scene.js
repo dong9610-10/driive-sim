@@ -427,6 +427,7 @@ export function createScene(world) {
   function update(dt, gameHours) {
     sky.position.copy(camera.position);
     trees.updateLod(camera.position.x, camera.position.z);
+    signals.update();   // 시뮬레이션이 이번 프레임에 tick한 lights를 신호등 색으로
     skyTime += dt;
     skyUniforms.uTime.value = skyTime;
     if (fountainJets) fountainJets.step(dt);   // arc the fountain droplets
@@ -618,7 +619,7 @@ export function createScene(world) {
     }
   }
 
-  return {scene, camera, renderer, render, update, follow, resize, makeCar, makeDog, makePigeonFleet, toV3, setBeacon, setSignalPhase: signals.setPhase};
+  return {scene, camera, renderer, render, update, follow, resize, makeCar, makeDog, makePigeonFleet, toV3, setBeacon};
 }
 
 // =============================================================================
