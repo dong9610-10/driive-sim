@@ -1112,7 +1112,7 @@ const APT_WALLS = [0xe2ded6, 0xdcd8ce, 0xe6e0d2, 0xd4d4d0, 0xe0dacb, 0xd6cebf, 0
 const APT_ACCENTS = [0x2d4766, 0x6e3434, 0x3c6150, 0x5a4a3c, 0x4a5058, 0x8a7448, 0x2f5f7a, 0x7a5a3a];
 const LOW_WALLS = [0xb8b2a8, 0x9a948c, 0xc9c1b2, 0x8c5c4a, 0xa86e56, 0xd4d0c8, 0x7f8790, 0xbfae96];
 function buildBuildings(world) {
-  const pos = [], norm = [], rnd = [], idx = [], bas = [], hgt = [], wall = [], acc = [];
+  const pos = [], norm = [], rnd = [], idx = [], bas = [], hgt = [], wall = [], acc = [], segs = [];
   const cW = new THREE.Color(), cA = new THREE.Color();
   let v = 0;
   for (const bl of world.buildings) {
@@ -1150,6 +1150,9 @@ function buildBuildings(world) {
       const ox = nx * (0.015 + seed * 0.025), oy = -nz * (0.015 + seed * 0.025);
       pos.push(x1 + ox, foundation, -(y1 + oy), x2 + ox, foundation, -(y2 + oy), x1 + ox, top, -(y1 + oy), x2 + ox, top, -(y2 + oy));
       for (let k = 0; k < 4; k++) { norm.push(nx, 0, nz); bas.push(base); pushAttrs(); }
+      // 벽 자체 좌표: 시작점 0 → 끝점 len (정점 순서 x1, x2, x1, x2), 벽 길이, 벽 번호.
+      // 공동현관을 이 좌표로 놓아야 벽 끝·모서리에서 잘리지 않는다.
+      segs.push(0, len, i, len, len, i, 0, len, i, len, len, i);
       idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
       v += 4;
     }
@@ -1160,7 +1163,7 @@ function buildBuildings(world) {
     const flat = [];
     for (let i = 0; i < n - 1; i++) {
       const [x, y] = pts[i];
-      pos.push(x, top, -y); norm.push(0, 1, 0); bas.push(base); pushAttrs();
+      pos.push(x, top, -y); norm.push(0, 1, 0); bas.push(base); pushAttrs(); segs.push(0, 0, 0);
       flat.push(new THREE.Vector2(x, y));
       v++;
     }
@@ -1176,6 +1179,7 @@ function buildBuildings(world) {
   g.setAttribute('aH', new THREE.Float32BufferAttribute(hgt, 1));
   g.setAttribute('aWall', new THREE.Float32BufferAttribute(wall, 3));
   g.setAttribute('aAcc', new THREE.Float32BufferAttribute(acc, 3));
+  g.setAttribute('aSeg', new THREE.Float32BufferAttribute(segs, 3));
   g.setIndex(idx);
 
   const uniforms = {
@@ -1195,11 +1199,11 @@ function buildBuildings(world) {
       #include <common>
       #include <fog_pars_vertex>
       #include <shadowmap_pars_vertex>
-      attribute float aRnd; attribute float aBase; attribute float aH; attribute vec3 aWall; attribute vec3 aAcc;
-      varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc;
+      attribute float aRnd; attribute float aBase; attribute float aH; attribute vec3 aWall; attribute vec3 aAcc; attribute vec3 aSeg;
+      varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc; varying vec3 vSeg;
       varying vec3 vWorld; varying vec3 vNormalW;
       void main(){
-        vRnd = aRnd; vH = aH; vWall = aWall; vAcc = aAcc;
+        vRnd = aRnd; vH = aH; vWall = aWall; vAcc = aAcc; vSeg = aSeg;
         vLocalY = position.y - aBase;   // height above THIS building's own floor, terrain-independent
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorld = wp.xyz;
@@ -1221,7 +1225,7 @@ function buildBuildings(world) {
       #include <shadowmap_pars_fragment>
       #include <shadowmask_pars_fragment>
       uniform float uNight; uniform vec3 uRoof;
-      varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc;
+      varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc; varying vec3 vSeg;
       varying vec3 vWorld; varying vec3 vNormalW;
       // cheap hash — per-window randomness
       // Inputs wrapped small before sin(): on Apple GPUs sin() of large arguments loses all
@@ -1287,18 +1291,24 @@ function buildBuildings(world) {
             float sj = min(fract(fc.x / 1.2), fract(vLocalY / 0.6));
             stone *= mix(0.72, 1.0, smoothstep(0.0, 0.03, sj));               // 판석 줄눈
             col = stone * (nl + selfLit);
-            // 공동현관: 30m마다 하나꼴, 폭 2.4m 높이 2.4m 유리문 + 문틀 + 캐노피
-            float bay = floor(fc.x / 30.0), bx = fract(fc.x / 30.0) * 30.0;
-            bool hasDoor = hash(vec2(bay, vRnd * 17.0)) < 0.6;
-            float dc = 15.0;                                                  // 칸 가운데
-            float ddx = abs(bx - dc);
+            // 공동현관: 폭 2.4m 높이 2.4m 유리문 + 문틀 + 캐노피(반폭 2.2m).
+            // 월드 좌표 30m 격자로 놓았더니 아파트 벽 6,403개 중 현관 1,722개가 벽 끝·모서리에
+            // 걸려 잘렸다(코덱스 재리뷰). 그래서 벽 자체 좌표(vSeg.x = 시작점부터 거리, vSeg.y =
+            // 벽 길이)로 놓는다: 벽을 약 30m 칸으로 균등 분할하고 칸 가운데에만 둔다. 10m 미만
+            // 벽에는 두지 않는다. 칸이 최소 10m라 가운데 현관(±2.2m)은 벽 끝에 닿지 않는다.
+            float wallLen = vSeg.y;
+            float nSeg = max(1.0, floor(wallLen / 30.0 + 0.5));
+            float segLen = wallLen / nSeg;
+            float k = min(floor(vSeg.x / segLen), nSeg - 1.0);
+            float ddx = abs(vSeg.x - (k + 0.5) * segLen);
+            bool hasDoor = wallLen >= 10.0 && hash(vec2(k + vSeg.z * 7.0, vRnd * 17.0)) < 0.5;
             if (hasDoor && ddx < 1.45 && vLocalY < 2.75) {
               if (ddx > 1.2 || vLocalY > 2.5) {
                 col = vec3(0.12, 0.12, 0.13) * (nl + selfLit);               // 짙은 금속 문틀
               } else {
                 vec3 dayG = vec3(0.16, 0.2, 0.23) * (nl * 0.5 + 0.35);
                 col = mix(dayG, vec3(1.0, 0.9, 0.72) * 1.2, uNight);          // 밤엔 현관 로비 조명
-                if (abs(bx - dc) < 0.03) col *= 0.3;                          // 양여닫이 문 가운데선
+                if (ddx < 0.03) col *= 0.3;                                      // 양여닫이 문 가운데선
               }
             } else if (hasDoor && ddx < 2.2 && vLocalY > 2.75 && vLocalY < 3.05) {
               col = wallC * 1.02 * (nl + selfLit);                           // 현관 캐노피
