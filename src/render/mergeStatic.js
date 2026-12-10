@@ -6,7 +6,13 @@
 // 경광등 색 바꾸기처럼 재질을 건드리는 동작도 그대로 작동한다.
 //
 // 합치지 않는 것: skip(obj)이 true인 객체와 그 아래(예: 회전하는 바퀴 피벗), 자식이 있는 메시,
-// 인스턴스·스킨·모프 메시, 다중 재질 메시. 조명 같은 메시가 아닌 객체는 그대로 둔다.
+// 인스턴스·스킨·모프 메시, 다중 재질 메시, 그리고 투명 재질 메시. 조명 같은 메시가 아닌 객체는
+// 그대로 둔다.
+//
+// 투명 메시를 빼는 이유(코덱스 리뷰): Three.js는 투명 메시를 객체 단위로 카메라 거리순(뒤→앞)
+// 정렬해 그린다. 여러 유리 부품을 한 메시로 합치면 그 안의 순서가 지오메트리 순서로 고정돼서,
+// 카메라 각도에 따라 뒤쪽 유리가 앞쪽 유리 위에 그려진다. 투명 부품은 차 한 대에 몇 개뿐이라
+// 따로 두어도 draw call 비용은 작다.
 import * as THREE from 'three';
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
@@ -21,7 +27,8 @@ export function mergeStaticMeshes(root, skip = () => false) {
     for (const c of o.children) {
       if (skip(c)) continue;
       const mergeable = c.isMesh && !c.isInstancedMesh && !c.isSkinnedMesh && c.children.length === 0 &&
-        !Array.isArray(c.material) && !Object.keys(c.geometry.morphAttributes || {}).length;
+        !Array.isArray(c.material) && !Object.keys(c.geometry.morphAttributes || {}).length &&
+        !isSorted(c.material);
       if (mergeable) {
         const attrs = Object.keys(c.geometry.attributes).sort().join(',');
         const key = `${c.material.uuid}|${attrs}|${c.castShadow}|${c.receiveShadow}|${c.visible}|${c.renderOrder}`;
@@ -70,4 +77,9 @@ function flipWinding(g) {
       }
     }
   }
+}
+
+/** Three.js가 객체 단위로 거리 정렬하는 재질: 투명(transparent)과 투과(transmission > 0). */
+function isSorted(material) {
+  return material.transparent === true || (material.transmission ?? 0) > 0;
 }
