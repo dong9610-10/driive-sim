@@ -1116,7 +1116,7 @@ const APT_WALLS = [0xe2ded6, 0xdcd8ce, 0xe6e0d2, 0xd4d4d0, 0xe0dacb, 0xd6cebf, 0
 const APT_ACCENTS = [0x2d4766, 0x6e3434, 0x3c6150, 0x5a4a3c, 0x4a5058, 0x8a7448, 0x2f5f7a, 0x7a5a3a];
 const LOW_WALLS = [0xb8b2a8, 0x9a948c, 0xc9c1b2, 0x8c5c4a, 0xa86e56, 0xd4d0c8, 0x7f8790, 0xbfae96];
 function buildBuildings(world) {
-  const pos = [], norm = [], rnd = [], idx = [], bas = [], hgt = [], wall = [], acc = [], segs = [];
+  const pos = [], norm = [], rnd = [], idx = [], bas = [], hgt = [], wall = [], acc = [], segs = [], gnd = [];
   const cW = new THREE.Color(), cA = new THREE.Color();
   let v = 0;
   for (const bl of world.buildings) {
@@ -1152,13 +1152,25 @@ function buildBuildings(world) {
       // their parent building, and two coplanar facades with different window seeds z-fight
       // into a dithered static patch. The nudge is invisible and breaks every such tie.
       const ox = nx * (0.015 + seed * 0.025), oy = -nz * (0.015 + seed * 0.025);
-      pos.push(x1 + ox, foundation, -(y1 + oy), x2 + ox, foundation, -(y2 + oy), x1 + ox, top, -(y1 + oy), x2 + ox, top, -(y2 + oy));
-      for (let k = 0; k < 4; k++) { norm.push(nx, 0, nz); bas.push(base); pushAttrs(); }
-      // 벽 자체 좌표: 시작점 0 → 끝점 len (정점 순서 x1, x2, x1, x2), 벽 길이, 벽 번호.
-      // 공동현관을 이 좌표로 놓아야 벽 끝·모서리에서 잘리지 않는다.
-      segs.push(0, len, i, len, len, i, 0, len, i, len, len, i);
-      idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
-      v += 4;
+      // 경사지 기단: 바닥은 무게중심 지면에 앉히므로 오르막 쪽 벽은 땅이 기단·현관을 덮고, 내리막 쪽은
+      // 현관이 길 위로 뜬다. 정점마다 "이 자리 지면 - 바닥 지면"(aGnd)을 넘겨 셰이더가 저층부·현관·상가
+      // 유리를 그 자리의 실제 지면선에 맞춘다(위층 창 줄은 바닥 기준 그대로). 긴 벽은 지면을 따라가도록
+      // 16m 이하 조각으로 나눈다. aSeg의 벽 좌표는 조각을 지나도 이어진다.
+      const pieces = Math.max(1, Math.ceil(len / 16));
+      for (let p = 0; p < pieces; p++) {
+        const f0 = p / pieces, f1 = (p + 1) / pieces;
+        const ax = x1 + dx * f0 + ox, ay = y1 + dy * f0 + oy, bx = x1 + dx * f1 + ox, by = y1 + dy * f1 + oy;
+        pos.push(ax, foundation, -ay, bx, foundation, -by, ax, top, -ay, bx, top, -by);
+        const ga = groundHeight(ax, -ay) - (base + 0.3), gb = groundHeight(bx, -by) - (base + 0.3);
+        gnd.push(ga, gb, ga, gb);
+        for (let k = 0; k < 4; k++) { norm.push(nx, 0, nz); bas.push(base); pushAttrs(); }
+        // 벽 자체 좌표: 시작점 0 → 끝점 len, 벽 길이, 벽 번호. 공동현관을 이 좌표로 놓아야
+        // 벽 끝·모서리에서 잘리지 않는다.
+        const u0 = len * f0, u1 = len * f1;
+        segs.push(u0, len, i, u1, len, i, u0, len, i, u1, len, i);
+        idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
+        v += 4;
+      }
     }
     // flat roof — ear-clipped. Fan triangulation was tried first and produced a black
     // pyramid over the Coque: a concave footprint fanned from vertex 0 spikes across
@@ -1167,7 +1179,7 @@ function buildBuildings(world) {
     const flat = [];
     for (let i = 0; i < n - 1; i++) {
       const [x, y] = pts[i];
-      pos.push(x, top, -y); norm.push(0, 1, 0); bas.push(base); pushAttrs(); segs.push(0, 0, 0);
+      pos.push(x, top, -y); norm.push(0, 1, 0); bas.push(base); pushAttrs(); segs.push(0, 0, 0); gnd.push(0);
       flat.push(new THREE.Vector2(x, y));
       v++;
     }
@@ -1184,6 +1196,7 @@ function buildBuildings(world) {
   g.setAttribute('aWall', new THREE.Float32BufferAttribute(wall, 3));
   g.setAttribute('aAcc', new THREE.Float32BufferAttribute(acc, 3));
   g.setAttribute('aSeg', new THREE.Float32BufferAttribute(segs, 3));
+  g.setAttribute('aGnd', new THREE.Float32BufferAttribute(gnd, 1));
   g.setIndex(idx);
 
   const uniforms = {
@@ -1203,11 +1216,12 @@ function buildBuildings(world) {
       #include <common>
       #include <fog_pars_vertex>
       #include <shadowmap_pars_vertex>
-      attribute float aRnd; attribute float aBase; attribute float aH; attribute vec3 aWall; attribute vec3 aAcc; attribute vec3 aSeg;
+      attribute float aRnd; attribute float aBase; attribute float aH; attribute vec3 aWall; attribute vec3 aAcc; attribute vec3 aSeg; attribute float aGnd;
+      varying float vGnd;
       varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc; varying vec3 vSeg;
       varying vec3 vWorld; varying vec3 vNormalW;
       void main(){
-        vRnd = aRnd; vH = aH; vWall = aWall; vAcc = aAcc; vSeg = aSeg;
+        vRnd = aRnd; vH = aH; vWall = aWall; vAcc = aAcc; vSeg = aSeg; vGnd = aGnd;
         vLocalY = position.y - aBase;   // height above THIS building's own floor, terrain-independent
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorld = wp.xyz;
@@ -1229,6 +1243,7 @@ function buildBuildings(world) {
       #include <shadowmap_pars_fragment>
       #include <shadowmask_pars_fragment>
       uniform float uNight; uniform vec3 uRoof;
+      varying float vGnd;
       varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc; varying vec3 vSeg;
       varying vec3 vWorld; varying vec3 vNormalW;
       // cheap hash — per-window randomness
@@ -1260,6 +1275,8 @@ function buildBuildings(world) {
         vec3 selfLit = vec3(0.035, 0.04, 0.055);    // night walls silhouette instead of vanishing
         // facade coordinate: distance along the wall (from world xz) x height
         vec2 fc = vec2(dot(vWorld.xz, vec2(vNormalW.z, -vNormalW.x)), vLocalY);
+        // 이 자리 지면선 기준 높이. 저층부·현관·상가 유리는 이것으로, 층 줄은 vLocalY로 그린다.
+        float gy = vLocalY - clamp(vGnd, -8.0, 8.0);
         vec3 col;
 
         if (roof) {
@@ -1278,7 +1295,7 @@ function buildBuildings(world) {
           float unitId = floor(fc.x / UNIT), ux = fract(fc.x / UNIT);
           vec2 cellId = vec2(unitId, storey);
           float topY = vH;
-          bool podium = vLocalY < S * 1.2;                 // 1층 화강석 저층부
+          bool podium = gy < S * 1.2;                 // 1층 화강석 저층부
           bool parapet = vLocalY > topY - 1.1;             // 옥상 난간벽
           bool crown = vLocalY > topY - S * 2.2;           // 꼭대기 두 층: 브랜드 색 띠
           bool pier = ux < 0.14;                           // 세대 사이 벽기둥
@@ -1306,15 +1323,15 @@ function buildBuildings(world) {
             float k = min(floor(vSeg.x / segLen), nSeg - 1.0);
             float ddx = abs(vSeg.x - (k + 0.5) * segLen);
             bool hasDoor = wallLen >= 10.0 && hash(vec2(k + vSeg.z * 7.0, vRnd * 17.0)) < 0.5;
-            if (hasDoor && ddx < 1.45 && vLocalY < 2.75) {
-              if (ddx > 1.2 || vLocalY > 2.5) {
+            if (hasDoor && ddx < 1.45 && gy < 2.75) {
+              if (ddx > 1.2 || gy > 2.5) {
                 col = vec3(0.12, 0.12, 0.13) * (nl + selfLit);               // 짙은 금속 문틀
               } else {
                 vec3 dayG = vec3(0.16, 0.2, 0.23) * (nl * 0.5 + 0.35);
                 col = mix(dayG, vec3(1.0, 0.9, 0.72) * 1.2, uNight);          // 밤엔 현관 로비 조명
                 if (ddx < 0.03) col *= 0.3;                                      // 양여닫이 문 가운데선
               }
-            } else if (hasDoor && ddx < 2.2 && vLocalY > 2.75 && vLocalY < 3.05) {
+            } else if (hasDoor && ddx < 2.2 && gy > 2.75 && gy < 3.05) {
               col = wallC * 1.02 * (nl + selfLit);                           // 현관 캐노피
             }
           } else if (parapet) {
@@ -1350,19 +1367,19 @@ function buildBuildings(world) {
           float storey = floor(vLocalY / S), sy = fract(vLocalY / S);
           vec2 cell = vec2(floor(fc.x / 3.0), storey);
           float cx = fract(fc.x / 3.0);
-          bool ground = vLocalY < 3.4 && vLocalY > 0.35;
+          bool ground = gy < 3.4 && gy > 0.35;
           vec3 wallC = vWall * (0.975 + 0.05 * hash(floor(fc * 5.0)));
           // 타일 줄눈
           float joint = min(fract(fc.x / 0.6), fract(fc.y / 0.3));
           wallC *= mix(0.9, 1.0, smoothstep(0.0, 0.06, joint));
           // 바닥 쪽 때: 바닥에서 12% 어둡고 2.5m에서 0으로. smoothstep은 edge0 < edge1이어야 한다.
-          wallC *= 1.0 - (1.0 - smoothstep(0.0, 2.5, vLocalY)) * 0.12;
+          wallC *= 1.0 - (1.0 - smoothstep(0.0, 2.5, gy)) * 0.12;
           col = wallC * (nl + selfLit);
           if (ground) {
-            if (vLocalY < 0.7) col *= 0.6;                            // 하부 걸레받이
+            if (gy < 0.7) col *= 0.6;                            // 하부 걸레받이
             vec2 shopCell = floor(fc / vec2(4.2, 3.4));
             vec2 shopIn = fract(fc / vec2(4.2, 3.4));
-            bool shopGlass = vLocalY > 0.7 && vLocalY < 2.75 && shopIn.x > 0.06 && shopIn.x < 0.94 && fract(shopIn.x * 2.0) > 0.03;
+            bool shopGlass = gy > 0.7 && gy < 2.75 && shopIn.x > 0.06 && shopIn.x < 0.94 && fract(shopIn.x * 2.0) > 0.03;
             if (shopGlass) {
               float open = step(hash(shopCell * 2.3), 0.8);
               vec3 dayShop = mix(vec3(0.14, 0.17, 0.2), vec3(0.4, 0.47, 0.52), hash(shopCell * 1.9));
@@ -1370,7 +1387,7 @@ function buildBuildings(world) {
               col = mix(dayShop * (nl * 0.5 + 0.4), mix(dayShop * 0.3, nightShop, uNight), open);
             }
             // 1층 간판: 유리 위 전체 폭
-            if (vLocalY > 2.75 && vLocalY < 3.3) {
+            if (gy > 2.75 && gy < 3.3) {
               vec3 s = signColor(shopCell + vRnd * 13.0);
               col = s * (nl * 0.6 + 0.25) + s * 0.9 * uNight;
             }
