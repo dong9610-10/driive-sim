@@ -18,9 +18,9 @@ import {groundAt} from '../world/ground.js'
 const MIN_DIST = 2.2
 const PULL_STEP = 0.9
 
-const BASE_DIST = 9.5
-const BASE_HEIGHT = 4.2
-const LOOK_AHEAD = 7.0
+const BASE_DIST = 6.0
+const BASE_HEIGHT = 2.8
+const LOOK_AHEAD = 6.0
 
 export function createChaseCamera() {
   return {x: 0, y: 0, h: BASE_HEIGHT, yaw: 0, ready: false, shake: 0, seed: 0}
@@ -66,8 +66,8 @@ const camScratch = []
 export function updateChase(chase, car, camera, dt, world = null) {
   const speed = Math.abs(car.speed)
   // Pull back and rise with speed: the faster you go the more road you need to see.
-  const dist = BASE_DIST + speed * 0.28
-  const height = BASE_HEIGHT + speed * 0.06
+  const dist = BASE_DIST + speed * 0.12
+  const height = BASE_HEIGHT + speed * 0.03
 
   const wantX = car.x - Math.cos(car.heading) * dist
   const wantY = car.y - Math.sin(car.heading) * dist
