@@ -81,6 +81,7 @@ const chrome = spawn(CHROME, [
   '--no-first-run', `--user-data-dir=${profileDir('portrait-' + PORT)}`, 'about:blank',
 ], {stdio: 'ignore'});
 process.on('exit', () => { killTree(chrome); });
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(130));
 
 const waitPort = (p) => new Promise((res, rej) => {
   let n = 0;

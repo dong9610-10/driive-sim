@@ -12,17 +12,24 @@ const URL = PROD ? 'http://localhost:4178' : 'http://localhost:5199';
 import {CHROME, ANGLE, profileDir, killTree} from './chrome.mjs';
 const PORT = 9900 + Math.floor((Date.now ? 0 : 0)) + Math.floor(process.pid % 90);
 
-let preview;
+let build, preview, chrome;
+// Install cleanup before starting either build or preview, including during startup and Ctrl-C.
+const reap = () => { killTree(chrome); killTree(preview); killTree(build); };
+process.on('exit', reap);
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { reap(); process.exit(130); });
+process.on('uncaughtException', (e) => { reap(); console.error(e); process.exit(1); });
+process.on('unhandledRejection', (e) => { reap(); console.error(e); process.exit(1); });
+
 if (PROD) {
   // build, then serve dist on a fixed temp port
   const vite = fileURLToPath(new globalThis.URL('../node_modules/vite/bin/vite.js', import.meta.url));
-  const build = spawn(process.execPath, [vite, 'build'], {stdio: 'inherit'});
+  build = spawn(process.execPath, [vite, 'build'], {stdio: 'inherit'});
   await new Promise((r, j) => { build.on('error', j); build.on('exit', c => c === 0 ? r() : j(new Error('build failed'))); });
   preview = spawn(process.execPath, [vite, 'preview', '--port', '4178', '--strictPort'], {stdio: 'inherit'});
   await new Promise((r, j) => { preview.on('error', j); preview.on('exit', c => j(new Error(`preview exited (${c})`))); setTimeout(r, 2500); });
 }
 
-const chrome = spawn(CHROME, [
+chrome = spawn(CHROME, [
   `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', ANGLE,
   '--ignore-gpu-blocklist', '--enable-webgl', '--no-first-run', `--user-data-dir=${profileDir('smoke-' + PORT)}`, 'about:blank',
 ], {stdio: 'ignore'});
@@ -39,27 +46,6 @@ const rpc = (ws, id, m, p) => new Promise(r => {
   const h = e => { const x = JSON.parse(e.data); if (x.id === id) { ws.removeEventListener('message', h); r(x.result); } };
   ws.addEventListener('message', h); ws.send(JSON.stringify({id, method: m, params: p}));
 });
-
-// Kill the children on EVERY exit path, not just the ones we thought of.
-//
-// finish() below cleans up when smoke reaches a verdict. It is the paths that do not reach one that
-// leak: an exception before the try block, a rejected promise, the caller pressing Ctrl-C, the
-// process being killed. Two orphaned Chromes were found alive on this machine tonight, parented to
-// init, 30 and 50 minutes after their smoke runs had gone — and leaked headless Chromes are the
-// documented main resource leak of this project, each one holding a GPU context and a core on a
-// laptop that is already the team's dominant load. birdseye.mjs, portrait.mjs and probe.mjs all
-// carry this trap; the canonical gate everybody runs did not.
-//
-// SIGKILL rather than SIGTERM: a Chrome wedged on a GPU context ignores the polite one, which is
-// exactly the state a smoke run that hung would leave it in.
-const reap = () => {
-  killTree(chrome);
-  killTree(preview);
-};
-process.on('exit', reap);
-for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { reap(); process.exit(130); });
-process.on('uncaughtException', (e) => { reap(); console.error(e); process.exit(1); });
-process.on('unhandledRejection', (e) => { reap(); console.error(e); process.exit(1); });
 
 const finish = (code, msg) => { console.log(msg); reap(); process.exit(code); };
 setTimeout(() => finish(1, 'SMOKE FAIL: timed out after 120 seconds'), 120_000).unref();

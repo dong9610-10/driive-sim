@@ -3,7 +3,7 @@
 // The tools were written on macOS with the Chrome path, the Metal ANGLE backend and /tmp all
 // hard-coded. This resolves each per platform so smoke/probe/birdseye/portrait/clip run on
 // Windows and Linux too. Set CHROME=<path> to override the browser (any Chromium works, Edge included).
-import {existsSync, mkdtempSync} from 'node:fs';
+import {existsSync, mkdtempSync, rmSync} from 'node:fs';
 import {spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -40,7 +40,12 @@ export const CHROME = findChrome();
 export const ANGLE = {darwin: '--use-angle=metal', win32: '--use-angle=d3d11'}[process.platform] || '--use-angle=default';
 
 // A throwaway Chrome profile directory in the OS temp folder (not /tmp, which Windows lacks).
-export const profileDir = (name) => mkdtempSync(join(tmpdir(), name + '-'));
+const profiles = new Set();
+export const profileDir = (name) => {
+  const dir = mkdtempSync(join(tmpdir(), name + '-'));
+  profiles.add(dir);
+  return dir;
+};
 
 // Default output path in the OS temp folder.
 export const tmpPath = (name) => join(tmpdir(), name);
@@ -49,11 +54,23 @@ export const tmpPath = (name) => join(tmpdir(), name);
 // whose own kill() leaves the real process running, so take the whole tree down with taskkill.
 const reaped = new WeakSet();
 export function killTree(child) {
-  if (!child || !child.pid || child.exitCode !== null || reaped.has(child)) return;
+  if (!child) return;
+  if (!reaped.has(child) && child.pid && child.exitCode === null && child.signalCode === null) {
+    if (process.platform === 'win32') {
+      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {stdio: 'ignore'});
+    } else {
+      try { child.kill('SIGKILL'); } catch { /* already gone */ }
+    }
+  }
   reaped.add(child);
-  if (process.platform === 'win32') {
-    try { spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {stdio: 'ignore'}); } catch { /* already gone */ }
-  } else {
-    try { child.kill('SIGKILL'); } catch { /* already gone */ }
+  const arg = child.spawnargs?.find(value => value.startsWith('--user-data-dir='));
+  const dir = arg?.slice('--user-data-dir='.length);
+  if (profiles.has(dir)) {
+    try {
+      rmSync(dir, {recursive: true, force: true, maxRetries: 20, retryDelay: 100});
+      profiles.delete(dir);
+    } catch (e) {
+      console.error(`Could not remove temporary Chrome profile ${dir}: ${e.message}`);
+    }
   }
 }
