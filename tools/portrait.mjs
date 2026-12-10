@@ -39,7 +39,7 @@ const BODY = arg('body', 'car');
 // Late light looks better and hides exactly the flat spots we are hunting for.
 const HOUR = Number(arg('hour', 12));
 const SIZE = Number(arg('size', 1280));
-const OUT = arg('out', `/tmp/portrait-${BODY}.png`);
+const OUT = arg('out', tmpPath(`portrait-${BODY}.png`));
 const URL = arg('url', 'http://localhost:5199');
 // Framing. az is degrees off the nose toward the vehicle's left, el is degrees above the horizontal
 // through the body's centre — 40/15 is the standard press three-quarter. dist empty means auto-fit.
@@ -69,18 +69,18 @@ if (!SIGS[BODY]) {
   process.exit(1);
 }
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+import {CHROME, ANGLE, profileDir, tmpPath, killTree} from './chrome.mjs';
 const PORT = 9800 + Math.floor(process.pid % 90);
 // A 16:9 window, unlike birdseye's square: every one of these bodies is long and low, and a square
 // frame spends half its height on empty backdrop.
 const W = SIZE, H = Math.round(SIZE * 9 / 16);
 
 const chrome = spawn(CHROME, [
-  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', '--use-angle=metal',
+  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', ANGLE,
   '--ignore-gpu-blocklist', '--enable-webgl', `--window-size=${W},${H}`,
-  '--no-first-run', `--user-data-dir=/tmp/portrait-${PORT}`, 'about:blank',
+  '--no-first-run', `--user-data-dir=${profileDir('portrait-' + PORT)}`, 'about:blank',
 ], {stdio: 'ignore'});
-process.on('exit', () => { try { chrome.kill('SIGKILL'); } catch { /* already gone */ } });
+process.on('exit', () => { killTree(chrome); });
 
 const waitPort = (p) => new Promise((res, rej) => {
   let n = 0;
@@ -95,7 +95,7 @@ const rpc = (ws, id, m, p) => new Promise(r => {
   ws.addEventListener('message', h); ws.send(JSON.stringify({id, method: m, params: p}));
 });
 
-const die = (msg) => { console.error(msg); chrome.kill(); process.exit(1); };
+const die = (msg) => { console.error(msg); killTree(chrome); process.exit(1); };
 // A page exception inside an evaluate comes back as a result, not a throw, and the next step then
 // fails on a confusing undefined. Check every call.
 const evalOr = async (ws, id, expression) => {
@@ -327,7 +327,7 @@ try {
   const i = shot.info;
   console.log(`portrait: ${OUT} — ${BODY} (${i.instances} in the fleet), ${i.size[0]}x${i.size[1]}x${i.size[2]}m, ` +
     `camera ${i.dist}m at az ${AZ}° el ${EL}°, ${HOUR}:00, ${i.px[0]}x${i.px[1]}px, fills ${i.fill}% of the frame`);
-  chrome.kill();
+  killTree(chrome);
   process.exit(0);
 } catch (e) {
   die(`portrait: harness error — ${e.message}`);

@@ -5,24 +5,26 @@
 // (production build on a temp preview server).
 import {spawn} from 'node:child_process';
 import net from 'node:net';
+import {fileURLToPath} from 'node:url';
 
 const PROD = process.argv.includes('--prod');
 const URL = PROD ? 'http://localhost:4178' : 'http://localhost:5199';
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+import {CHROME, ANGLE, profileDir, killTree} from './chrome.mjs';
 const PORT = 9900 + Math.floor((Date.now ? 0 : 0)) + Math.floor(process.pid % 90);
 
 let preview;
 if (PROD) {
   // build, then serve dist on a fixed temp port
-  const build = spawn('npm', ['run', 'build'], {stdio: 'inherit'});
-  await new Promise((r, j) => build.on('exit', c => c === 0 ? r() : j(new Error('build failed'))));
-  preview = spawn('npx', ['vite', 'preview', '--port', '4178'], {stdio: 'ignore'});
-  await new Promise(r => setTimeout(r, 2500));
+  const vite = fileURLToPath(new globalThis.URL('../node_modules/vite/bin/vite.js', import.meta.url));
+  const build = spawn(process.execPath, [vite, 'build'], {stdio: 'inherit'});
+  await new Promise((r, j) => { build.on('error', j); build.on('exit', c => c === 0 ? r() : j(new Error('build failed'))); });
+  preview = spawn(process.execPath, [vite, 'preview', '--port', '4178', '--strictPort'], {stdio: 'inherit'});
+  await new Promise((r, j) => { preview.on('error', j); preview.on('exit', c => j(new Error(`preview exited (${c})`))); setTimeout(r, 2500); });
 }
 
 const chrome = spawn(CHROME, [
-  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', '--use-angle=metal',
-  '--ignore-gpu-blocklist', '--enable-webgl', '--no-first-run', `--user-data-dir=/tmp/smoke-${PORT}`, 'about:blank',
+  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', ANGLE,
+  '--ignore-gpu-blocklist', '--enable-webgl', '--no-first-run', `--user-data-dir=${profileDir('smoke-' + PORT)}`, 'about:blank',
 ], {stdio: 'ignore'});
 
 const waitPort = (p) => new Promise((res, rej) => {
@@ -51,8 +53,8 @@ const rpc = (ws, id, m, p) => new Promise(r => {
 // SIGKILL rather than SIGTERM: a Chrome wedged on a GPU context ignores the polite one, which is
 // exactly the state a smoke run that hung would leave it in.
 const reap = () => {
-  try { chrome.kill('SIGKILL'); } catch { /* already gone */ }
-  try { if (preview) preview.kill('SIGKILL'); } catch { /* already gone */ }
+  killTree(chrome);
+  killTree(preview);
 };
 process.on('exit', reap);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { reap(); process.exit(130); });
@@ -72,6 +74,7 @@ try {
   ws.addEventListener('message', e => {
     const m = JSON.parse(e.data);
     if (m.method === 'Runtime.exceptionThrown') errs.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errs.push(m.params.args.map(a => a.value ?? a.description ?? '').join(' '));
     // 404s for optional resources are noise; a real integration crash throws an exception
   });
   await rpc(ws, id++, 'Runtime.enable');

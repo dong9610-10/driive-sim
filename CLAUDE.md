@@ -60,7 +60,7 @@ three.x = map.x     three.z = -map.y
 
 - `src/render/decor.js`, `eastereggs.js`: 룩셈부르크의 특정 좌표에 랜드마크(성당, 동상 등)와 이스터에그(스파이더맨, 공룡 등)를 놓는다. 동탄 좌표계에서는 엉뚱한 곳에 생긴다.
 - `src/render/townhouse.js`: 빈 도로변을 유럽식 타운하우스로 채우는 기능이다. 동탄에서는 가짜 집이 1만 채 넘게 생기고 부팅이 몇 분씩 걸려서 `scene.js`의 `TOWNHOUSE_FILL = false`로 꺼 두었다. 켜지 않는다.
-- `tools/smoke.mjs`, `probe.mjs`, `birdseye.mjs`, `portrait.mjs`, `clip.mjs`(그리고 `.claude/skills/clip`): 크롬 경로가 **macOS용으로 하드코딩**돼 있다(`/Applications/Google Chrome.app/...`). 윈도우에서는 경로를 바꿔야 돌아간다.
+- `tools/`의 헤드리스 도구는 Windows·macOS·Linux에서 크롬 경로를 찾는다. `.claude/skills/clip`에는 여전히 macOS용 경로가 있을 수 있다.
 - 코드 주석 곳곳의 룩셈부르크 지명: 동작에는 영향이 없다.
 
 ## 변경 확인하기
@@ -69,7 +69,7 @@ three.x = map.x     three.z = -map.y
 - `npm run dev`로 띄우고 브라우저에서 운전해 본다. 로딩 바가 사라질 때까지 기다린다(일반 PC 기준 약 10초).
 - 콘솔 에러를 본다. `findel.json`, `heightfield.json`의 404는 의도된 것이라 무시한다.
 - 레이아웃 문제는 C(위에서 보기)나 M(전체 지도)으로 본다. 차 안에서는 배치가 안 보인다.
-- 헤드리스 도구(`npm run smoke` 등)를 쓰려면 위의 크롬 경로부터 고친다. 이 도구들은 종료할 때 자기가 띄운 크롬을 죽이도록 돼 있다. 그 처리를 지우지 않는다.
+- 헤드리스 도구(`npm run smoke` 등)는 종료할 때 자기가 띄운 크롬을 죽인다. 그 처리를 지우지 않는다. 기본 경로에 브라우저가 없으면 `CHROME` 환경변수로 실행 파일을 지정한다.
 
 ## 역할 분담 (클로드코드 + 코덱스)
 

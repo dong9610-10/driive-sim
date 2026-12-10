@@ -19,6 +19,7 @@ npm run dev
   ```bash
   BBOX="37.160,127.065,37.202,127.115" OVERPASS="https://maps.mail.ru/osm/tools/overpass/api/interpreter" npm run fetch-city
   ```
+- 헤드리스 도구의 크롬 경로와 임시 폴더를 Windows·macOS·Linux에 맞췄어요. Windows에서는 도구가 띄운 브라우저 프로세스 트리도 종료해요.
 - 화면의 LUXEMBOURG 표시를 DONGTAN으로
 - 건물 외관을 한국식으로 (`src/render/scene.js`의 `buildBuildings`)
   - 높이 20m 이상은 아파트: 미색 벽, 세대 사이 벽기둥, 발코니 난간 띠와 통창, 1층 화강석 저층부와 공동현관(막힌 벽으로 보이게. 충돌 footprint와 맞추려고), 꼭대기 색 띠. 밤에는 세대 단위로 불이 켜져요.
@@ -33,7 +34,7 @@ npm run dev
 - 룩셈부르크 위치에 박혀 있던 이스터에그(스파이더맨, 공룡 등) 정리
 - 코나 바퀴 분리 (돌고 조향되게)
 - `README.md`, `BACKLOG.md`는 원본(룩셈부르크) 내용 그대로예요
-- 헤드리스 도구(`npm run smoke` 등)의 크롬 경로가 macOS용이에요
+- `.claude/skills/clip`의 크롬 경로는 별도 확인이 필요해요
 
 ## AI 작업 지침
 `CLAUDE.md`(클로드코드)와 `AGENTS.md`(코덱스)에 같은 내용으로 정리돼 있어요.

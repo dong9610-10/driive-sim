@@ -33,18 +33,18 @@ const ALT = Number(arg('alt', 150));
 const TILT = Number(arg('tilt', 0));
 const HOUR = arg('hour', null);
 const SIZE = Number(arg('size', 1280));
-const OUT = arg('out', '/tmp/birdseye.png');
+const OUT = arg('out', tmpPath('birdseye.png'));
 const URL = arg('url', 'http://localhost:5199');
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+import {CHROME, ANGLE, profileDir, tmpPath, killTree} from './chrome.mjs';
 const PORT = 9700 + Math.floor(process.pid % 90);
 
 const chrome = spawn(CHROME, [
-  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', '--use-angle=metal',
+  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', ANGLE,
   '--ignore-gpu-blocklist', '--enable-webgl', `--window-size=${SIZE},${SIZE}`,
-  '--no-first-run', `--user-data-dir=/tmp/bird-${PORT}`, 'about:blank',
+  '--no-first-run', `--user-data-dir=${profileDir('bird-' + PORT)}`, 'about:blank',
 ], {stdio: 'ignore'});
-process.on('exit', () => { try { chrome.kill('SIGKILL'); } catch { /* already gone */ } });
+process.on('exit', () => { killTree(chrome); });
 
 const waitPort = (p) => new Promise((res, rej) => {
   let n = 0;
@@ -59,7 +59,7 @@ const rpc = (ws, id, m, p) => new Promise(r => {
   ws.addEventListener('message', h); ws.send(JSON.stringify({id, method: m, params: p}));
 });
 
-const die = (msg) => { console.error(msg); chrome.kill(); process.exit(1); };
+const die = (msg) => { console.error(msg); killTree(chrome); process.exit(1); };
 
 try {
   await waitPort(PORT);
@@ -113,7 +113,7 @@ try {
   if (typeof data !== 'string' || !data.startsWith('data:image/png')) die('birdseye: the canvas returned no image');
   writeFileSync(OUT, Buffer.from(data.split(',')[1], 'base64'));
   console.log(`birdseye: ${OUT} — x ${X}, y ${Y}, ${ALT}m up, tilt ${TILT}°${HOUR === null ? '' : `, ${HOUR}:00`}`);
-  chrome.kill();
+  killTree(chrome);
   process.exit(0);
 } catch (e) {
   die(`birdseye: harness error — ${e.message}`);

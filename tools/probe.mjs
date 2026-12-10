@@ -39,18 +39,18 @@ for (let i = 2; i < process.argv.length; i++) {
 const EXPR = FILE ? readFileSync(FILE, 'utf8') : positional[positional.length - 1];
 if (!EXPR) die('probe: give an expression, or --file with one in it');
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+import {CHROME, ANGLE, profileDir, killTree} from './chrome.mjs';
 const PORT = 9800 + Math.floor(process.pid % 90);
 
 function die(msg) { console.error(msg); process.exit(1); }
 
 const chrome = spawn(CHROME, [
-  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', '--use-angle=metal',
+  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', ANGLE,
   '--ignore-gpu-blocklist', '--enable-webgl', '--window-size=1000,800',
-  '--no-first-run', `--user-data-dir=/tmp/probe-${PORT}`, 'about:blank',
+  '--no-first-run', `--user-data-dir=${profileDir('probe-' + PORT)}`, 'about:blank',
 ], {stdio: 'ignore'});
 // Leaked headless Chromes were this project's main resource leak. Always trap the exit.
-process.on('exit', () => { try { chrome.kill('SIGKILL'); } catch { /* already gone */ } });
+process.on('exit', () => { killTree(chrome); });
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(130));
 setTimeout(() => die('probe: timed out after 180 seconds'), 180_000).unref();
 
@@ -143,7 +143,7 @@ try {
   console.error(`-- probe evaluated ${oneLine.length > 60 ? oneLine.slice(0, 57) + '...' : oneLine}`
                 + ` against ${URL} -> ${kind}`);
   console.log(JSON.stringify(value, null, 2));
-  chrome.kill();
+  killTree(chrome);
   process.exit(0);
 } catch (e) {
   die(`probe: ${e.message}`);

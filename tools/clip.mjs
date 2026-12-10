@@ -66,23 +66,23 @@ const URL = arg('url', 'http://localhost:5199');
 if (!GIF && !MP4 && !KEEP) die('clip: give --gif <path>, --mp4 <path>, or --keep <dir>');
 if (SOUND && !MP4) console.warn('clip: --sound only reaches an MP4; a GIF carries no audio track');
 
-const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+import {CHROME, ANGLE, profileDir, killTree} from './chrome.mjs';
 const PORT = 9500 + Math.floor(process.pid % 90);
 const DIR = KEEP || mkdtempSync(join(tmpdir(), 'clip-'));
 
 function die(m) { console.error(m); process.exit(1); }
 
 const chrome = spawn(CHROME, [
-  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', '--use-angle=metal',
+  `--remote-debugging-port=${PORT}`, '--headless=new', '--use-gl=angle', ANGLE,
   '--ignore-gpu-blocklist', '--enable-webgl', `--window-size=${SIZE},${Math.round(SIZE * 9 / 16)}`,
   // Audio needs both: no gesture to start it, and no attempt to open a real output device. The tap
   // records from the graph, so muting the device costs nothing.
   '--autoplay-policy=no-user-gesture-required', '--mute-audio',
-  '--no-first-run', `--user-data-dir=/tmp/clip-${PORT}`, 'about:blank',
+  '--no-first-run', `--user-data-dir=${profileDir('clip-' + PORT)}`, 'about:blank',
 ], {stdio: 'ignore'});
 // Leaked headless Chromes are this project's main resource leak. Trap every exit, not just the
 // happy one, and SIGKILL because a Chrome wedged on a GPU context ignores the polite signal.
-const reap = () => { try { chrome.kill('SIGKILL'); } catch {} };
+const reap = () => { killTree(chrome); };
 process.on('exit', reap);
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => { reap(); process.exit(130); });
 process.on('uncaughtException', (e) => { reap(); console.error(e); process.exit(1); });
@@ -295,7 +295,7 @@ try {
     if (a.result?.value) { wav = join(DIR, 'a.webm'); writeFileSync(wav, Buffer.from(a.result.value, 'base64')); }
     else console.warn('clip: no audio captured — the MP4 will be silent');
   }
-  chrome.kill('SIGKILL');
+  killTree(chrome);
   console.log(`clip: ${FRAMES} frames, ${elapsed.toFixed(2)}s wall clock -> ${fps.toFixed(2)} fps`);
 
   const ff = (args) => {
