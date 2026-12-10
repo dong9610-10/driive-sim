@@ -357,12 +357,12 @@ export function createScene(world) {
   // collision structure at all. One registration of the FINAL positions fixes both, the same way
   // `registerBuildings` already hands back the synthetic townhouses.
   if (world.registerProps) {
-    const registered = world.registerProps([...trees.props, ...lamps.props, ...furniture.props]);
+    const registered = world.registerProps([...trees.props, ...lamps.props, ...furniture.props, ...signals.props]);
     console.info(`obstacles: ${trees.props.length} trees + ${lamps.props.length} lamps + ` +
-                 `${furniture.props.length} furniture registered as collidable; ${registered} point ` +
+                 `${furniture.props.length} furniture + ${signals.props.length} signal masts registered as collidable; ${registered} point ` +
                  `obstacles in the world (the rest is the boundary forest)`);
     window.__props = Object.assign(window.__props ?? {}, {obstacles: {
-      trees: trees.props.length, lamps: lamps.props.length, furniture: furniture.props.length,
+      trees: trees.props.length, lamps: lamps.props.length, furniture: furniture.props.length, signals: signals.props.length,
       total: registered,
     }});
   }
