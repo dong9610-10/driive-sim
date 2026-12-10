@@ -1,94 +1,78 @@
-# GTA Luxembourg — working notes
+# 동탄 드라이브 — 작업 노트
 
-A browser GTA-style game set in real Luxembourg City, built from OpenStreetMap data. Drivable car, ambient traffic and pedestrians, day/night, weather, police/wanted system, terrain, and a lot of city dressing. Three.js renderer, Vite dev server, no backend.
+> 이 파일과 `AGENTS.md`(Codex용)는 내용이 같아야 한다. 한쪽을 고치면 다른 쪽도 똑같이 고친다.
 
-This file is the orientation for anybody working on the code: the decisions that are not obvious from reading it, the invariants that break everything when they are broken, and the traps that have already cost somebody a night. Read it before changing anything under `src/`.
+실제 동탄(경기도 화성시) 반송동~동탄호수공원 구간을 OpenStreetMap 데이터로 만든 브라우저용 GTA 스타일 운전 게임이다. 플레이어는 검정 2026 신형 코나를 운전한다. Three.js 렌더러, Vite 개발 서버, 백엔드 없음.
 
-`README.md` is for playing the game. `INTERFACES.md` is the contract between the rendering half and the simulation half, and is the thing to read before touching either.
+[donmutti/city](https://github.com/donmutti/city)(룩셈부르크 운전 게임, ISC)를 포크해서 지역만 바꾼 상태다. **코드 대부분은 아직 룩셈부르크 기준으로 쓰여 있다.** 주석·이름·장식물에 룩셈부르크 흔적이 남아 있어도 이상한 게 아니다. 목표는 그걸 하나씩 동탄에 맞게 바꾸는 것이다.
 
-## Running it
+- 사용자는 개인용으로 만든다. 답변과 설명은 **한국어**로 한다.
+- 바꾼 내역과 남은 할 일 목록은 `NOTES-DONGTAN.md`에 있다. 큰 작업을 끝내면 그 파일도 갱신한다.
+- `README.md`, `BACKLOG.md`는 원작자의 룩셈부르크 문서 그대로다. 참고만 한다.
+- `INTERFACES.md`는 렌더러와 시뮬레이션 사이의 계약이다. 지역과 상관없이 유효하므로 `src/` 구조를 건드리기 전에 읽는다.
 
-```bash
-cd path/to/city
-npm install          # first time only
-npm run dev          # Vite dev server — the game runs on http://localhost:5199
-npm run build        # production build into dist/
-npm run smoke        # headless-Chrome check: fails on any thrown exception OR a black frame
-npm run smoke -- --prod   # build, preview dist, and smoke that
-```
-
-The dev server is on **port 5199** (not Vite's default 5173 — that port is taken by another project on this machine). Controls: WASD/arrows to drive, Space handbrake, R respawn, P pause, **M full-screen map** (M or Esc closes it; the world freezes and goes silent while it is up), **F fullscreen** (absent on iPhone, which has no Fullscreen API). Debug hooks on `window.game` (car, world, police, traffic, etc.) and `window.__forceHours = <0..24>` to freeze the clock.
-
-## Architecture at a glance
-
-- `src/main.js` — the entry point and frame loop. Owns the clock, input, the car, the chase camera. Calls `createScene(world)` and, each frame, `update(dt, gameHours)` + `renderer.render`. **The physics/simulation half lives here and under `src/game/`.**
-- `src/world/model.js` — `buildWorld(city)` turns raw OSM (`public/data/city.json`) into the derived model both halves agree on: welded road graph (`edges`), building footprints with AABBs and a spatial `grid`, point-obstacle grid, the boundary forest, and passthrough decor arrays. **Pure — no Three.js.**
-- `src/world/terrain.js` — the heightfield. `groundHeight(x,z)`, `groundNormal(x,z)`, `seatGroundUnder(pts)`, `minGroundUnder(pts)`, `setHeightfield`, `hasTerrain`. Pure data + math, imported by BOTH the renderer (to seat geometry) and the physics (to put the car on the ground). This is the shared "seam" between the two halves.
-- `src/render/scene.js` — the renderer. `createScene(world)` returns `{scene, camera, renderer, update, follow, resize, makeCar, ...}`. The whole city draws in a small number of calls: buildings are ONE merged geometry with a procedural facade shader; roads/sidewalks/markings are merged; trees/lamps/props/decor are InstancedMeshes. Sky dome, day-night cycle, bloom, fog, rain, and the terrain heightfield mesh all live here.
-- `src/render/*.js` — the asset modules, each built by a dedicated session (see below): `car.js` (4 vehicle types + fleet), `decor.js` (cafes, postboxes, monuments, steps, cathedral, Gëlle Fra, roadworks, neon, signals), `townhouse.js`, `streetprops.js`, `parks.js`, `airport.js`, `critters.js`, `eastereggs.js`.
-- `src/game/*.js` — the simulation: `car.js` physics, `camera.js` chase cam (with camera-collision so it never sits inside a building), `pedestrians.js`, `traffic.js`, `police.js`, `signals.js`, `minimap.js`, `hud.js`, `audio.js`.
-
-### The words for the things
-
-These are the owner's words and the code's words, and they are the same words. Written down because the two nearly diverged: he described a change as "heat between 0 and 1 stars" and it was only luck that the code already called it that.
-
-| Term | What it is |
-|---|---|
-| `heat` | the continuous meter the police keep on the player. Invisible. |
-| `stars` | the discrete surfacing of heat, `floor(heat / 30)`. **The only part a player sees.** |
-| `CRIME` | the divisor every crime's heat passes through. Raising it widens the grace band below one star. |
-| the grace band | heat below one star, where nothing responds and the meter does not drain |
-| the standing force | the thirty police cars planted at start. Parked, always on the map, never removed, and the **only** source of pursuit. |
-| the beacon | the column of light on the delivery's active point. Drawn through the city, so it gives a bearing and never a route. |
-| the marker | the same point on the minimap |
-| the objective line | the gold line under the clock: the destination and the countdown |
-| pickup / drop | the two ends of a delivery, each a point on a named street |
-
-> A delivery is addressed by street name because the game already prints the name of the road you are on. The player it was built for navigated by the beacon and never used a name — that is measured rather than assumed, and the names have not been removed.
-
-### The coordinate law (used EVERYWHERE)
-The map is XY with +Y north. The Three.js ground is XZ. The mapping, in every file:
-```
-three.x = map.x     three.z = -map.y     (north points into -Z; the map reads like a map)
-```
-So a map point `[mx, my]` is placed at world `(mx, y, -my)`, and terrain is sampled as `groundHeight(mx, -(-my)) = groundHeight(worldX, worldZ)`. Get this wrong and everything mirrors or floats.
-
-### Terrain and bridge levels
-
-The world uses ACT's CC0 2024 bare-earth LiDAR, baked to an 8 m grid by `tools/bake-terrain.py`. `groundHeight(x,z)` returns the earth, while `surfaceHeight(x,z,previousElevation)` also considers named bridge decks. Passing the previous elevation preserves the level of a vehicle beneath an overpass. `configureTerrain(world)` installs bridge profiles and grades the relocated airport onto its flat platform before scene construction.
-
-The renderer and sampler use the same grid triangles. `src/render/terrain-mesh.js` clips roads, sidewalks, parks and green polygons onto those triangles; interpolating only a road's original endpoints lets the earth cut through its middle. Buildings keep their centroid floor elevation and extend foundations to the lowest sampled perimeter. Traffic, police and the player publish elevation and slope; collision and pedestrian avoidance reject bodies on another vertical level. River polylines render as narrow ribbons along the bed, never as filled polygons at height zero.
-
-Keep grass below asphalt: equal heights cause Z-fighting. Asphalt uses world-space UVs so overlapping road ribbons have identical texture coordinates. The relocated airport is an intentional gameplay modification, not the real Findel elevation at its geographical location.
-
-## Data pipeline
-
-All game data is committed under `public/data/` — the game never touches the network at play time. Regenerate with the fetch tools (they hit public APIs, be polite):
-- `tools/fetch-city.mjs` — Overpass → `city.json` (roads, buildings, trees, lamps, water, green, signals, crossings, cafes, postboxes, monuments, steps, fountains, squares).
-- `tools/fetch-terrain.mjs` / `tools/bake-terrain.py` — ACT 2024 LiDAR MNT → `heightfield.json` (8 m grid, zeroed at the slice centre).
-- `tools/fetch-findel.mjs` — Overpass → `findel.json` (real Findel airport geometry, re-anchored just east of the city so it's a short drive).
-
-## Verifying a change
-
-Reading the code is not evidence. Every fault worth finding in this project was found by a picture or a number, including faults in code whose author had just described it correctly.
+## 실행
 
 ```bash
-npm run smoke            # load the page headless; fails on an exception, a game that never boots, or a BLACK FRAME
-npm run smoke -- --prod  # build, preview dist, and check the built bundle
+npm install          # 처음 한 번
+npm run dev          # http://localhost:5199
+npm run build        # dist/ 로 빌드
 ```
 
-The black-frame check is the one that earns its keep: a camera trapped inside a building renders nothing, throws nothing, and passes every other test.
+포트는 **5199**다. 조작: WASD/방향키 주행, Space 핸드브레이크, C 카메라(추적↔위에서), M 전체 지도, R 복구, P 일시정지, F3 디버그 정보.
+디버그 훅: `window.game`(car, world, police, traffic 등), `window.__forceHours = <0..24>`로 시간 고정.
 
-- `tools/birdseye.mjs` photographs the running city straight down from a given altitude. A complaint about a world is almost always a complaint about its layout, and you cannot see a layout from inside a car.
-- `tools/portrait.mjs` frames a single vehicle from the instanced fleet.
-- `tools/probe.mjs` evaluates an expression inside the running game and prints the result, which is how you get a number rather than an impression.
-- `tools/clip.mjs` records a GIF or an MP4 with the game's own audio. `.claude/skills/clip/SKILL.md` explains the traps, and there are several.
+## 구조
 
-All four drive headless Chrome over CDP. **Every one of them traps `process.on('exit')` and kills its browser**, because leaked headless Chromes were this project's main resource leak — two were once found alive, parented to init, fifty minutes after the runs that spawned them had finished.
+- `src/main.js`: 진입점과 프레임 루프. 시계, 입력, 차, 카메라를 가진다. 플레이어 차는 여기서 `makeCar()`로 만든 뒤 `dressWithModel()`로 코나 모델을 입힌다.
+- `src/world/model.js`: `buildWorld(city)`가 `public/data/city.json`(OSM 원본)을 도로 그래프·건물·장애물 그리드로 바꾼다. **순수 함수, Three.js 없음.** 도로 폭 표는 `ROAD_KINDS`.
+- `src/world/terrain.js`: 높이맵(지형). 렌더러와 물리가 같이 쓴다. **지금은 높이맵 파일이 없어서 땅이 평평하다.**
+- `src/render/scene.js`: 렌더러. 건물은 병합된 지오메트리 하나에 절차적 외관 셰이더를 쓴다(지금은 유럽식 외관). 도로·인도는 병합, 나무·가로등·소품은 InstancedMesh.
+- `src/render/kona.js`: glTF 모델을 플레이어 차 "리그"에 입힌다. 원래 절차적 차의 메시만 숨기고 라이트·바퀴 피벗(`wheelFL/FR/RL/RR`)·userData는 그대로 둔다. 그래서 시뮬레이션 코드는 손댈 필요가 없다.
+- `src/render/*.js`: `car.js`(NPC·경찰 차량), `decor.js`, `townhouse.js`, `streetprops.js`, `parks.js`, `airport.js`, `critters.js`, `eastereggs.js`.
+- `src/game/*.js`: 시뮬레이션. `car.js` 물리, `camera.js`, `traffic.js`, `pedestrians.js`, `police.js`, `signals.js`, `minimap.js`, `bigmap.js`, `hud.js`, `audio.js`.
 
-## Open items
+### 좌표 규칙 (모든 파일 공통)
+지도는 XY이고 +Y가 북쪽이다. Three.js 바닥은 XZ다.
+```
+three.x = map.x     three.z = -map.y
+```
+지도 점 `[mx, my]`는 월드 `(mx, y, -my)`에 놓인다. 이걸 틀리면 전부 뒤집히거나 뜬다.
 
-- **The car does not drive on the terrain.** The heightfield is built and switched off (see above). Reviving it means the car reading `groundHeight` for its Y and tilting to `groundNormal` on slopes, and `stepCar` collision reading ground height. That is the one unfinished piece of the terrain work.
-- **NPC tail lamps carry no emissive.** The trim mesh is one vertex-coloured material and `emissive` is a uniform, so lit lamps would need another InstancedMesh per body type. At night they read as dark blocks. The hero car is unaffected.
-- **Traffic and pedestrians still pass through destructible props**, and there is no sound on a break — the feedback is the existing impact shake. Vehicles DO knock pedestrians over now, each using its own measured box from `src/game/vehicles.js`, and they brake hard for anybody in their path.
-- **`BACKLOG.md`** holds the remaining ideas.
+### 플레이어 차 모델
+- 파일: `public/models/kona2026_black.glb`. Sketchfab "2026 Hyundai Kona Limited"(CC BY)를 차체 검정 메탈릭, 길이 4.35m(미터 단위), 약 23만 폴리곤으로 정리한 것이다.
+- 모델 앞쪽이 +Z를 향한다. 시뮬레이션의 차 앞쪽도 +Z(`noseZ`)다.
+- **바퀴가 차체와 한 덩어리라 돌지도, 조향되지도 않는다.** 바퀴를 분리하면 각각 `wheelFL/FR/RL/RR` 피벗 아래에 붙이면 된다. 회전은 `src/game/carvisual.js`가 피벗에 이미 적용한다.
+
+## 데이터
+
+모든 게임 데이터는 `public/data/`에 커밋돼 있고, 게임 실행 중에는 네트워크를 쓰지 않는다.
+- `tools/fetch-city.mjs`: Overpass로 `city.json`을 받는다. 기본 범위는 동탄 `37.160,127.065,37.202,127.115`(남,서,북,동)다. 다른 범위나 서버는 환경변수로 지정한다.
+  ```bash
+  BBOX="37.160,127.065,37.202,127.115" OVERPASS="https://maps.mail.ru/osm/tools/overpass/api/interpreter" npm run fetch-city
+  ```
+  기본 서버 `overpass-api.de`가 시간 초과되면 위 미러를 쓴다. 공용 API이므로 짧은 간격으로 반복 호출하지 않는다.
+- 동탄 OSM 현황(받은 시점 기준): 도로 1,366, 건물 2,000(아파트 774, 그중 84%는 `building:levels` 있음), 신호등 40, 횡단보도 935. **신호등이 실제보다 훨씬 적다.**
+- 건물 높이: `height` 태그를 우선 쓰고, 없으면 `building:levels × 3.2m`, 둘 다 없으면 3층으로 친다(룩셈부르크 기준 기본값이다. 동탄 아파트에는 맞지 않는다).
+- `heightfield.json`(지형), `findel.json`(룩셈부르크 공항)은 지역 전용이라 뺐다. `fetch-terrain.mjs`, `bake-terrain.py`도 룩셈부르크 LiDAR용이다.
+
+## 아직 룩셈부르크 그대로인 것 (함정)
+
+- `src/render/decor.js`, `eastereggs.js`: 룩셈부르크의 특정 좌표에 랜드마크(성당, 동상 등)와 이스터에그(스파이더맨, 공룡 등)를 놓는다. 동탄 좌표계에서는 엉뚱한 곳에 생긴다.
+- `src/render/townhouse.js`와 건물 셰이더: 유럽식 타운하우스 외관이다. 동탄은 고층 아파트 단지가 대부분이다.
+- `tools/smoke.mjs`, `probe.mjs`, `birdseye.mjs`, `portrait.mjs`, `clip.mjs`(그리고 `.claude/skills/clip`): 크롬 경로가 **macOS용으로 하드코딩**돼 있다(`/Applications/Google Chrome.app/...`). 윈도우에서는 경로를 바꿔야 돌아간다.
+- 코드 주석 곳곳의 룩셈부르크 지명: 동작에는 영향이 없다.
+
+## 변경 확인하기
+
+코드를 읽는 것만으로는 확인이 안 된다. 실제로 띄워서 화면이나 숫자로 확인한다.
+- `npm run dev`로 띄우고 브라우저에서 운전해 본다. 로딩 바가 사라질 때까지 기다린다(일반 PC 기준 약 10초).
+- 콘솔 에러를 본다. `findel.json`, `heightfield.json`의 404는 의도된 것이라 무시한다.
+- 레이아웃 문제는 C(위에서 보기)나 M(전체 지도)으로 본다. 차 안에서는 배치가 안 보인다.
+- 헤드리스 도구(`npm run smoke` 등)를 쓰려면 위의 크롬 경로부터 고친다. 이 도구들은 종료할 때 자기가 띄운 크롬을 죽이도록 돼 있다. 그 처리를 지우지 않는다.
+
+## 작업 방식
+
+- 사용자는 클로드코드와 코덱스를 같이 쓴다. **두 에이전트가 같은 파일을 동시에 고치지 않게 한다.** 시작 전에 `git status`로 다른 쪽이 작업 중인 변경이 있는지 본다.
+- 작업 단위마다 커밋한다. 커밋 메시지는 한국어로 짧게 쓴다.
+- 큰 파일(모델, `city.json`)을 바꿀 때는 왜 바꿨는지 `NOTES-DONGTAN.md`에 남긴다.
