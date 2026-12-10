@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {waterFeatures} from './osm-water.mjs';
 // Fetches the game's slice of Luxembourg from Overpass, once, at build time.
 // The output is committed: the game never touches the network at play time.
 //
@@ -7,7 +8,15 @@
 const BBOX = process.env.BBOX ?? "37.160,127.065,37.202,127.115";
 const UA = "city-lux-build/0.1 (personal project)";
 
-const query = `
+const waterOnly = process.argv.includes('--water-only');
+const query = waterOnly ? `
+[out:json][timeout:90];
+(
+  way["natural"="water"](${BBOX});
+  way["waterway"~"^(river|riverbank|stream|canal|ditch|drain)$"](${BBOX});
+  relation["type"="multipolygon"]["natural"="water"](${BBOX});
+  relation["type"="multipolygon"]["waterway"="riverbank"](${BBOX});
+); (._; >>;); out body;` : `
 [out:json][timeout:90];
 (
   way["highway"~"^(motorway|trunk|primary|secondary|tertiary|residential|unclassified|living_street|pedestrian|service)$"](${BBOX});
@@ -23,21 +32,28 @@ const query = `
   way["amenity"="fountain"](${BBOX});
   way["highway"="steps"](${BBOX});
   way["natural"="water"](${BBOX});
-  way["waterway"="river"](${BBOX});
+  way["waterway"~"^(river|riverbank|stream|canal|ditch|drain)$"](${BBOX});
+  relation["type"="multipolygon"]["natural"="water"](${BBOX});
+  relation["type"="multipolygon"]["waterway"="riverbank"](${BBOX});
   way["leisure"~"^(park|garden)$"](${BBOX});
   way["place"="square"](${BBOX});
   way["highway"="pedestrian"]["area"="yes"](${BBOX});
   way["landuse"~"^(grass|forest)$"](${BBOX});
 );
-out body; >; out skel qt;`;
+(._; >>;); out body;`;
 
-const res = await fetch(process.env.OVERPASS ?? "https://overpass-api.de/api/interpreter", {
+const endpoint = process.env.OVERPASS ?? "https://overpass-api.de/api/interpreter";
+const res = await fetch(waterOnly ? `${endpoint}?data=${encodeURIComponent(query)}` : endpoint, waterOnly ? {
+  headers: { "User-Agent": UA },
+  signal: AbortSignal.timeout(100_000),
+} : {
   method: "POST",
   headers: { "User-Agent": UA, "Content-Type": "application/x-www-form-urlencoded" },
   body: "data=" + encodeURIComponent(query),
 });
 if (!res.ok) { console.error("Overpass answered", res.status); process.exit(1); }
 const raw = await res.json();
+if (raw.remark) throw new Error(raw.remark);
 
 // Index nodes, then denormalize ways into coordinate arrays. Local meters via an
 // equirectangular projection centred on the slice — fine at city scale, and it keeps
@@ -48,6 +64,14 @@ const [S, W, N, E] = BBOX.split(",").map(Number);
 const lat0 = (S + N) / 2, lon0 = (W + E) / 2;
 const R = 6378137, DEG = Math.PI / 180;
 const toXY = (lat, lon) => [ (lon - lon0) * DEG * R * Math.cos(lat0 * DEG), (lat - lat0) * DEG * R ];
+const water = waterFeatures(raw.elements, toXY);
+if (waterOnly) {
+  if (!water.length) throw new Error('No water features returned');
+  const {writeFileSync} = await import('node:fs');
+  writeFileSync('public/data/water-osm.json', JSON.stringify({origin: [lat0, lon0], features: water}));
+  console.log(`${water.length} water features -> public/data/water-osm.json`);
+  process.exit(0);
+}
 
 const out = { roads: [], buildings: [], trees: [], lamps: [], water: [], green: [], signals: [], crossings: [], cafes: [], postboxes: [], monuments: [], steps: [], fountains: [], squares: [] };
 
@@ -103,6 +127,6 @@ for (const el of raw.elements) {
 const meta = { bbox: BBOX, origin: [lat0, lon0], fetched: new Date().toISOString(),
   counts: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length])) };
 await import("node:fs").then(fs => {
-  fs.writeFileSync("public/data/city.json", JSON.stringify({ meta, ...out }));
+  fs.writeFileSync("public/data/city.json", JSON.stringify({ meta, ...out, waterFeatures: water }));
 });
 console.log(JSON.stringify(meta.counts), "->", "public/data/city.json");

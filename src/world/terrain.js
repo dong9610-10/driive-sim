@@ -9,9 +9,17 @@
 // city rises toward the plateau and drops into the Pfaffenthal gorge exactly as the real land does.
 
 let FIELD = null;   // {nx, ny, minX, maxX, minY, maxY, heights[]}
+import {prepareWaterPatch, sampleWaterPatch} from './water-terrain.js';
+let WATER = [];
+
+/** Install accepted patches when the renderer is ready to subdivide the same surface. */
+export function setWaterPatches(patches) {
+  WATER = patches.map(prepareWaterPatch);
+}
 
 /** Install the baked heightfield (from public/data/heightfield.json). Validated by the baking pipeline. */
 export function setHeightfield(hf) {
+  WATER = [];
   if (!hf) { FIELD = null; return; }
   if (hf.nx < 2 || hf.ny < 2 || hf.heights.length !== hf.nx * hf.ny ||
       !hf.heights.every(Number.isFinite) || hf.maxX <= hf.minX || hf.maxY <= hf.minY) throw new Error('Invalid terrain grid');
@@ -27,6 +35,16 @@ export function hasTerrain() { return FIELD !== null; }
  * when no field is loaded, so every caller is safe to use it before the fetch resolves.
  */
 export function groundHeight(x, z) {
+  const original = baseGroundHeight(x, z);
+  if (!FIELD) return original;
+  for (const patch of WATER) {
+    const height = sampleWaterPatch(patch, x, -z, original);
+    if (height !== original) return height;
+  }
+  return original;
+}
+
+export function baseGroundHeight(x, z) {
   const f = FIELD;
   if (!f) return 0;
   const mapY = -z;                                  // world z -> map y
