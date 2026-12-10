@@ -8,7 +8,8 @@
 // night frame with six thousand individually lit windows is the shot, and it costs one material.
 import * as THREE from 'three';
 import {ROAD_KINDS, PROP_KINDS} from '../world/model.js';
-import {buildRivers} from './rivers.js';
+import {buildWater, waterPatchRegions} from './water.js';
+import {setRefineRegions} from './terrain-mesh.js';
 import {buildBridges} from './bridges.js';
 import {groundGeometry, drapeGeometry} from './terrain-mesh.js';
 import {makeCar, makeCarFleet} from './car.js';
@@ -20,7 +21,7 @@ import {createDestruction} from './debris.js';
 import {buildTownhouseRow} from './townhouse.js';
 import {buildFindel} from './airport.js';
 import {buildParks} from './parks.js';
-import {setHeightfield, groundHeight, minGroundUnder, seatGroundUnder, hasTerrain, surfaceHeight} from '../world/terrain.js';
+import {setHeightfield, setWaterPatches, groundHeight, minGroundUnder, seatGroundUnder, hasTerrain, surfaceHeight} from '../world/terrain.js';
 import {makeDog, makePigeonFleet} from './critters.js';
 import {buildEasterEggs} from './eastereggs.js';
 import {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
@@ -40,6 +41,20 @@ try {
   const hf = await fetch('/data/heightfield.json').then(r => r.ok ? r.json() : null);
   if (hf) setHeightfield(hf);
 } catch { /* flat world */ }
+// 물: OSM 원본과 지형 패치(INTERFACES.md §5). 패치는 setHeightfield 직후, 지형 설정·장면 생성 전에
+// 설치해야 물리(groundHeight)와 화면이 처음부터 같은 땅을 본다. 패치 범위는 지면·도로 메시를 세분할
+// 곳으로 terrain-mesh에도 알린다. 둘은 항상 같이 켜진다.
+let WATER_OSM = null, WATER_PATCHES = [];
+try {
+  const [osm, patches] = await Promise.all(['/data/water-osm.json', '/data/water-patches.json']
+    .map(u => fetch(u).then(r => r.ok ? r.json() : null)));
+  WATER_OSM = osm;
+  if (hasTerrain() && Array.isArray(patches) && patches.length) {
+    WATER_PATCHES = patches;
+    setWaterPatches(patches);
+    setRefineRegions(waterPatchRegions(patches));
+  }
+} catch { /* no water data: nothing is drawn and the terrain stays unpatched */ }
 
 // ---------------------------------------------------------------------------
 // Palette — one place, so dawn/dusk ramps stay coherent instead of per-feature.
@@ -209,22 +224,12 @@ export function createScene(world) {
   scene.add(buildings.mesh);
   // --- green + water, flat tinted fills ----------------------------------------------------
   scene.add(buildPolys(world.green, 0x2e4a33, 0));
-  // The fetch collects `waterway=river` alongside real water AREAS, but a river is a LINE, not a
-  // polygon — filling its 36km self-crossing ring painted a 13km² sheet of dark navy straight across
-  // the city centre and over Place Guillaume. Until rivers are drawn as ribbons with a real width,
-  // keep only sane water BODIES: every genuine pond in this slice is under ~1000m², while the two
-  // river lines are 215,000m² and 13,400,000m², so the threshold is not a close call.
-  const waterBodies = (world.water ?? []).filter(pts => {
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity, a = 0;
-    for (const [x, y] of pts) {
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-    }
-    for (let i = 0; i < pts.length - 1; i++) a += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1];
-    return (maxX - minX) < 1500 && (maxY - minY) < 1500 && Math.abs(a / 2) < 50000;
-  });
-  scene.add(buildPolys(waterBodies, 0x1d3247, 0.01));
-  scene.add(buildRivers((world.water ?? []).filter(pts => !waterBodies.includes(pts))));
+  // --- water: OSM 영역(섬 포함)과 물길(public/data/water-osm.json). 패치된 고인 물은 수위에 평평하게,
+  // 하천과 패치에서 빠진 영역은 지형을 따라, 물길 선은 종류별 폭의 띠로(src/render/water.js).
+  // 예전에는 city.json의 water 점열을 넓이로 걸러 다각형으로 칠했는데, 닫히지 않은 선까지 면으로 채워
+  // 삼각형 조각이 튀어나왔다. world.water는 siting.js(소품 배치 회피)가 계속 쓴다.
+  const water = buildWater(WATER_OSM, WATER_PATCHES);
+  scene.add(water.group);
   // --- dress big bare plazas: real squares of open asphalt look unnaturally empty. Scatter grass
   // patches + planters in each big square's outer ring, skipping anything near a building or off the
   // road grid, so the middle stays drivable but the emptiness is broken up. -----------------------
