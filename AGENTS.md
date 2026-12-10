@@ -27,7 +27,7 @@ npm run build        # dist/ 로 빌드
 - `src/main.js`: 진입점과 프레임 루프. 시계, 입력, 차, 카메라를 가진다. 플레이어 차는 여기서 `makeCar()`로 만든 뒤 `dressWithModel()`로 코나 모델을 입힌다.
 - `src/world/model.js`: `buildWorld(city)`가 `public/data/city.json`(OSM 원본)을 도로 그래프·건물·장애물 그리드로 바꾼다. **순수 함수, Three.js 없음.** 도로 폭 표는 `ROAD_KINDS`.
 - `src/world/terrain.js`: 높이맵(지형). 렌더러와 물리가 같이 쓴다. **지금은 높이맵 파일이 없어서 땅이 평평하다.**
-- `src/render/scene.js`: 렌더러. 건물은 병합된 지오메트리 하나에 절차적 외관 셰이더를 쓴다(지금은 유럽식 외관). 도로·인도는 병합, 나무·가로등·소품은 InstancedMesh.
+- `src/render/scene.js`: 렌더러. 건물은 병합된 지오메트리 하나에 절차적 외관 셰이더를 쓴다. 높이 20m 이상은 한국 아파트(미색 벽·발코니 띠·필로티·꼭대기 색 띠), 그 미만은 상가·저층(타일 벽·간판) 외관이다. OSM 건물에 용도 태그가 없어서 높이로만 나눈다. 도로·인도는 병합, 나무·가로등·소품은 InstancedMesh.
 - `src/render/kona.js`: glTF 모델을 플레이어 차 "리그"에 입힌다. 원래 절차적 차의 메시만 숨기고 라이트·바퀴 피벗(`wheelFL/FR/RL/RR`)·userData는 그대로 둔다. 그래서 시뮬레이션 코드는 손댈 필요가 없다.
 - `src/render/*.js`: `car.js`(NPC·경찰 차량), `decor.js`, `townhouse.js`, `streetprops.js`, `parks.js`, `airport.js`, `critters.js`, `eastereggs.js`.
 - `src/game/*.js`: 시뮬레이션. `car.js` 물리, `camera.js`, `traffic.js`, `pedestrians.js`, `police.js`, `signals.js`, `minimap.js`, `bigmap.js`, `hud.js`, `audio.js`.
@@ -59,7 +59,7 @@ three.x = map.x     three.z = -map.y
 ## 아직 룩셈부르크 그대로인 것 (함정)
 
 - `src/render/decor.js`, `eastereggs.js`: 룩셈부르크의 특정 좌표에 랜드마크(성당, 동상 등)와 이스터에그(스파이더맨, 공룡 등)를 놓는다. 동탄 좌표계에서는 엉뚱한 곳에 생긴다.
-- `src/render/townhouse.js`와 건물 셰이더: 유럽식 타운하우스 외관이다. 동탄은 고층 아파트 단지가 대부분이다.
+- `src/render/townhouse.js`: 빈 도로변을 유럽식 타운하우스로 채우는 기능이다. 동탄에서는 가짜 집이 1만 채 넘게 생기고 부팅이 몇 분씩 걸려서 `scene.js`의 `TOWNHOUSE_FILL = false`로 꺼 두었다. 켜지 않는다.
 - `tools/smoke.mjs`, `probe.mjs`, `birdseye.mjs`, `portrait.mjs`, `clip.mjs`(그리고 `.claude/skills/clip`): 크롬 경로가 **macOS용으로 하드코딩**돼 있다(`/Applications/Google Chrome.app/...`). 윈도우에서는 경로를 바꿔야 돌아간다.
 - 코드 주석 곳곳의 룩셈부르크 지명: 동작에는 영향이 없다.
 

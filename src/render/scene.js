@@ -328,10 +328,13 @@ export function createScene(world) {
     scene.add(airport);
     scene.userData.airport = airport;   // gate/airplane positions live on airport.userData for later road wiring
   }).catch(() => { /* no airport data -> city runs without it */ });
-  // --- townhouses: fill EMPTY residential frontages with terraces of varied 3-6 storey houses.
-  // Purely additive — a house is only placed where its footprint hits no existing OSM building, so
-  // the real city keeps its real buildings and only the bare stretches get dressed. --------------
-  scene.add(buildTownhouseFrontages(world));
+  // --- townhouses: 동탄에서는 끈다. -----------------------------------------------------------
+  // 원본은 룩셈부르크 골목의 빈 도로변을 유럽식 3~6층 타운하우스로 채웠다. 동탄은 아파트 단지
+  // 사이 도로변이 대부분 비어 있어서 OSM 건물 2,000개 위에 가짜 집이 1만 채 넘게 생겼고, 창문마다
+  // BoxGeometry 15개 이상을 만드느라 헤드리스 기준 부팅이 6분 넘게 걸렸다(프레임당 삼각형 약
+  // 1,500만 개). 동탄 풍경에도 맞지 않는다. 다시 켜려면 아래 플래그만 true로 바꾸면 된다.
+  const TOWNHOUSE_FILL = false;
+  if (TOWNHOUSE_FILL) scene.add(buildTownhouseFrontages(world));
   // --- street furniture: bollards, bins, benches, shelters, bike racks, signs, planters, hydrants,
   // laid along pavement edges of the busier streets so the city is dressed, not bare. Placed above,
   // before the trees, because the tree siting test has to know where it all ended up. ------------
@@ -1096,19 +1099,40 @@ function buildPontRouge(world) {
 }
 
 // One merged extrusion for every building; the facade lives in the fragment shader.
-// Per-fragment window grid from world position: zero textures, crisp at any distance,
-// per-window pseudo-random warm light at night. uNight fades the whole city's windows in.
+// Per-fragment facade from world position: zero textures, crisp at any distance.
+//
+// 동탄 외관. OSM 건물에는 용도 태그가 없고 높이(h)만 있다. 높이 분포가 확실히 둘로 갈린다:
+// 1,280동이 10m 미만(대부분 3층 기본값 9.6m), 650동이 40m 이상(아파트). 그래서 높이로 나눈다.
+//   - APT_MIN_H 이상: 한국 아파트. 미색 벽, 세대마다 벽기둥, 층마다 발코니 난간 띠와 확장형 통창,
+//     1층 필로티, 꼭대기 브랜드 색 크라운. 밤에는 세대 단위로 불이 켜진다.
+//   - 그 미만: 상가·저층. 타일·벽돌 톤 벽, 가로로 긴 창, 층마다 원색 간판, 1층 상가 유리.
+// 건물마다 벽색과 강조색을 위치에서 결정적으로 뽑아 정점 속성으로 넘긴다(새로고침해도 같다).
+const APT_MIN_H = 20;
+const APT_WALLS = [0xe2ded6, 0xdcd8ce, 0xe6e0d2, 0xd4d4d0, 0xe0dacb, 0xd6cebf, 0xdfe0dc];
+const APT_ACCENTS = [0x2d4766, 0x6e3434, 0x3c6150, 0x5a4a3c, 0x4a5058, 0x8a7448, 0x2f5f7a, 0x7a5a3a];
+const LOW_WALLS = [0xb8b2a8, 0x9a948c, 0xc9c1b2, 0x8c5c4a, 0xa86e56, 0xd4d0c8, 0x7f8790, 0xbfae96];
 function buildBuildings(world) {
-  const pos = [], norm = [], rnd = [], idx = [], bas = [];
+  const pos = [], norm = [], rnd = [], idx = [], bas = [], hgt = [], wall = [], acc = [];
+  const cW = new THREE.Color(), cA = new THREE.Color();
   let v = 0;
   for (const bl of world.buildings) {
-    const pts = bl.pts, n = pts.length, h = bl.h, seed = Math.random();
+    const pts = bl.pts, n = pts.length, h = bl.h;
     // Drop degenerate footprints: OSM building:part and barrier=wall outlines can be a sliver
     // (2 points, or a near-zero-area strip) and extrude into a 2D wall standing on edge — the
     // "thin wall" artifact. A real building encloses area; require it.
     let area2 = 0;
     for (let i = 0; i < n - 1; i++) area2 += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1];
     if (n < 4 || Math.abs(area2) < 12) continue;
+    // Deterministic per-building seed from the footprint, so colours survive a reload.
+    const seed = pseudo(pts[0][0] * 0.137 + pts[0][1] * 0.271 + n * 1.7);
+    const apt = h >= APT_MIN_H;
+    const pickOf = (list, salt) => list[Math.floor(pseudo(seed * 91.7 + salt) * list.length) % list.length];
+    cW.setHex(pickOf(apt ? APT_WALLS : LOW_WALLS, 1.3));
+    cA.setHex(pickOf(APT_ACCENTS, 7.9));
+    const pushAttrs = () => {
+      rnd.push(seed); hgt.push(h);
+      wall.push(cW.r, cW.g, cW.b); acc.push(cA.r, cA.g, cA.b);
+    };
     // Seat the building at its footprint CENTROID's ground — where it meets the street — minus a
     // small 0.3m bury. Seating at the lowest corner sank street-facing storefronts below the road on
     // sloped footprints; the centroid keeps the visible face at street level. Top is floor + height.
@@ -1125,7 +1149,7 @@ function buildBuildings(world) {
       // into a dithered static patch. The nudge is invisible and breaks every such tie.
       const ox = nx * (0.015 + seed * 0.025), oy = -nz * (0.015 + seed * 0.025);
       pos.push(x1 + ox, foundation, -(y1 + oy), x2 + ox, foundation, -(y2 + oy), x1 + ox, top, -(y1 + oy), x2 + ox, top, -(y2 + oy));
-      for (let k = 0; k < 4; k++) { norm.push(nx, 0, nz); rnd.push(seed); bas.push(base); }
+      for (let k = 0; k < 4; k++) { norm.push(nx, 0, nz); bas.push(base); pushAttrs(); }
       idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
       v += 4;
     }
@@ -1136,7 +1160,7 @@ function buildBuildings(world) {
     const flat = [];
     for (let i = 0; i < n - 1; i++) {
       const [x, y] = pts[i];
-      pos.push(x, top, -y); norm.push(0, 1, 0); rnd.push(seed); bas.push(base);
+      pos.push(x, top, -y); norm.push(0, 1, 0); bas.push(base); pushAttrs();
       flat.push(new THREE.Vector2(x, y));
       v++;
     }
@@ -1149,12 +1173,14 @@ function buildBuildings(world) {
   g.setAttribute('aBase', new THREE.Float32BufferAttribute(bas, 1));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
   g.setAttribute('aRnd', new THREE.Float32BufferAttribute(rnd, 1));
+  g.setAttribute('aH', new THREE.Float32BufferAttribute(hgt, 1));
+  g.setAttribute('aWall', new THREE.Float32BufferAttribute(wall, 3));
+  g.setAttribute('aAcc', new THREE.Float32BufferAttribute(acc, 3));
   g.setIndex(idx);
 
   const uniforms = {
     uNight: {value: 0},
-    uDiffuse: {value: new THREE.Color(0x8f8a84)},   // Luxembourg sandstone
-    uRoof: {value: new THREE.Color(0x4a4440)},
+    uRoof: {value: new THREE.Color(0x77756f)},     // 평지붕 콘크리트
   };
   const mat = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.lights, THREE.UniformsLib.fog, uniforms]),
@@ -1169,9 +1195,11 @@ function buildBuildings(world) {
       #include <common>
       #include <fog_pars_vertex>
       #include <shadowmap_pars_vertex>
-      attribute float aRnd; attribute float aBase; varying float vRnd; varying float vLocalY; varying vec3 vWorld; varying vec3 vNormalW;
+      attribute float aRnd; attribute float aBase; attribute float aH; attribute vec3 aWall; attribute vec3 aAcc;
+      varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc;
+      varying vec3 vWorld; varying vec3 vNormalW;
       void main(){
-        vRnd = aRnd;
+        vRnd = aRnd; vH = aH; vWall = aWall; vAcc = aAcc;
         vLocalY = position.y - aBase;   // height above THIS building's own floor, terrain-independent
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorld = wp.xyz;
@@ -1192,71 +1220,143 @@ function buildBuildings(world) {
       #include <lights_pars_begin>
       #include <shadowmap_pars_fragment>
       #include <shadowmask_pars_fragment>
-      uniform float uNight; uniform vec3 uDiffuse; uniform vec3 uRoof;
-      varying float vRnd; varying float vLocalY; varying vec3 vWorld; varying vec3 vNormalW;
+      uniform float uNight; uniform vec3 uRoof;
+      varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc;
+      varying vec3 vWorld; varying vec3 vNormalW;
       // cheap hash — per-window randomness
       // Inputs wrapped small before sin(): on Apple GPUs sin() of large arguments loses all
       // precision and the hash collapses to a constant — which rendered every window unlit.
       float hash(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
-      vec3 warmSign(vec2 s){ return 0.35 + 0.5 * vec3(hash(s), hash(s+3.1), hash(s+7.7)); }
+      // 한국 간판: 채도 높은 원색 몇 가지 중 하나
+      vec3 signColor(vec2 s){
+        float k = hash(s * 1.37);
+        if (k < 0.2) return vec3(0.85, 0.12, 0.10);
+        if (k < 0.4) return vec3(0.10, 0.30, 0.80);
+        if (k < 0.55) return vec3(0.95, 0.75, 0.10);
+        if (k < 0.7) return vec3(0.10, 0.55, 0.30);
+        if (k < 0.85) return vec3(0.95, 0.95, 0.92);
+        return vec3(0.55, 0.15, 0.55);
+      }
+      // 밤 세대 조명: 차가운 LED 백색과 따뜻한 전구색이 섞인다
+      vec3 homeLight(vec2 c){
+        return mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.80, 0.55), step(0.55, hash(c * 3.1))) * (1.15 + 0.4 * hash(c * 5.3));
+      }
       void main(){
         bool roof = vNormalW.y > 0.7;
-        // facade coordinate: distance along the wall (from world xz) x height
-        vec2 fc = vec2(dot(vWorld.xz, vec2(vNormalW.z, -vNormalW.x)), vLocalY);
-        vec2 cell = floor(fc / vec2(2.4, 3.1));            // window every 2.4m, storey 3.1m
-        vec2 inCell = fract(fc / vec2(2.4, 3.1));
-        bool ground = !roof && vLocalY < 3.4 && vLocalY > 0.35;
-        // ground-floor shopfront: wide glazing on a 3.6m bay with mullions, over a low riser
-        vec2 shopCell = floor(fc / vec2(3.6, 3.2));
-        vec2 shopIn = fract(fc / vec2(3.6, 3.2));
-        bool shopGlass = ground && vLocalY > 0.9 && vLocalY < 2.9 && shopIn.x > 0.14 && shopIn.x < 0.86 && fract(shopIn.x*4.0) > 0.18;
-        bool isWin = !roof && !ground && inCell.x > 0.28 && inCell.x < 0.78 && inCell.y > 0.30 && inCell.y < 0.75;
-        float wr = hash(cell + vRnd * 97.0);
-        vec3 base = roof ? uRoof : uDiffuse * (0.86 + 0.14 * hash(vec2(vRnd, 1.0)));
-        if (!roof) {
-          // plaster grain — fine noise, +-4%, breaks the flat fill at kerb distance
-          base *= 0.96 + 0.08 * hash(floor(fc * 9.0));
-          // storey ledges — a darker course at each floor line
-          float ledge = smoothstep(0.0, 0.05, abs(fract(fc.y / 3.1) - 0.02) );
-          base *= mix(0.78, 1.0, ledge);
-          // weathering streaks under sills: darkened wash below each window column, gated per cell
-          float below = step(0.75, inCell.y);
-          float streakGate = step(0.45, hash(cell * 7.3 + vRnd));
-          float inCol = smoothstep(0.24, 0.34, inCell.x) * (1.0 - smoothstep(0.72, 0.82, inCell.x));
-          base *= 1.0 - below * streakGate * inCol * 0.10;
-          // grime rising from the street
-          base *= 1.0 - smoothstep(3.0, 0.0, vLocalY) * 0.13;
-        } else {
-          // slate seams
-          float seam = min(fract(vWorld.x / 0.9), fract(vWorld.z / 0.9));
-          base *= mix(0.86, 1.0, smoothstep(0.0, 0.06, seam));
-          base *= 0.94 + 0.12 * hash(floor(vWorld.xz * 1.3));
-        }
-        // simple lambert against scene lights. Flip the normal on back faces (DoubleSide interior
-        // walls) so they light toward the camera instead of collapsing to black.
         vec3 N = gl_FrontFacing ? vNormalW : -vNormalW;
         vec3 nl = vec3(0.0);
         #if NUM_DIR_LIGHTS > 0
           nl += directionalLights[0].color * max(dot(N, directionalLights[0].direction), 0.0) * getShadowMask();
         #endif
         nl += ambientLightColor;
-        // faint self-illumination floor so night walls silhouette instead of vanishing
-        vec3 col = base * (nl + vec3(0.035, 0.04, 0.055));
-        if (isWin) {
-          vec3 dayGlass = mix(vec3(0.18, 0.22, 0.28), vec3(0.5, 0.6, 0.7), hash(cell * 1.7));
-          float lit = step(wr, 0.55) * uNight;               // ~55% of windows light at night
-          vec3 warm = mix(vec3(1.0, 0.75, 0.42), vec3(1.0, 0.87, 0.6), hash(cell * 3.1));
-          col = mix(dayGlass * nl, warm * (1.4 + 0.6 * hash(cell * 5.3)), lit);
-        } else if (ground) {
-          // riser band at pavement level reads as stone/tile plinth
-          if (vLocalY < 0.9) col *= 0.62;
-          if (shopGlass) {
-            float open = step(hash(shopCell * 2.3), 0.7);    // some units shuttered
-            vec3 dayShop = mix(vec3(0.12,0.14,0.17), vec3(0.35,0.42,0.5), hash(shopCell*1.9));
-            vec3 nightShop = mix(vec3(0.95,0.82,0.55), vec3(0.55,0.78,0.95), hash(shopCell*7.7)) * 0.85;
-            col = mix(dayShop * nl, mix(dayShop*nl*0.4, nightShop, uNight), open);
-            // fascia sign strip just above the glazing
-            if (shopIn.y > 0.86) col = mix(col, warmSign(shopCell), 0.7 + 0.3*uNight);
+        vec3 selfLit = vec3(0.035, 0.04, 0.055);    // night walls silhouette instead of vanishing
+        // facade coordinate: distance along the wall (from world xz) x height
+        vec2 fc = vec2(dot(vWorld.xz, vec2(vNormalW.z, -vNormalW.x)), vLocalY);
+        vec3 col;
+
+        if (roof) {
+          // 평지붕 콘크리트: 방수 도장 얼룩과 신축 줄눈
+          vec3 base = uRoof * (0.9 + 0.2 * hash(vec2(vRnd, 4.0)));
+          float seam = min(fract(vWorld.x / 6.0), fract(vWorld.z / 6.0));
+          base *= mix(0.88, 1.0, smoothstep(0.0, 0.015, seam));
+          base *= 0.95 + 0.1 * hash(floor(vWorld.xz * 0.7));
+          col = base * (nl + selfLit);
+
+        } else if (vH >= ${APT_MIN_H.toFixed(1)}) {
+          // ---------------- 아파트 ----------------
+          float S = 2.9;                                   // 층고
+          float UNIT = 7.5;                                // 세대 폭
+          float storey = floor(vLocalY / S), sy = fract(vLocalY / S);
+          float unitId = floor(fc.x / UNIT), ux = fract(fc.x / UNIT);
+          vec2 cellId = vec2(unitId, storey);
+          float topY = vH;
+          bool pilotis = vLocalY < S * 1.2;                // 1층 필로티
+          bool parapet = vLocalY > topY - 1.1;             // 옥상 난간벽
+          bool crown = vLocalY > topY - S * 2.2;           // 꼭대기 두 층: 브랜드 색 띠
+          bool pier = ux < 0.14;                           // 세대 사이 벽기둥
+          vec3 wallC = vWall * (0.985 + 0.03 * hash(floor(fc * 1.5)));   // 도장 얼룩
+          col = wallC * (nl + selfLit);
+
+          if (pilotis) {
+            // 필로티: 기둥 사이가 비어 있어 어둡고, 천장 조명이 밤에 켜진다
+            bool column = fract(fc.x / 6.0) < 0.12;
+            if (!column && vLocalY > 0.15) {
+              col = vec3(0.07, 0.07, 0.075) * (nl * 0.5 + 0.3);
+              col += vec3(1.0, 0.86, 0.62) * 0.45 * uNight * smoothstep(S * 0.7, S * 1.15, vLocalY);
+            } else {
+              col = wallC * 0.82 * (nl + selfLit);
+            }
+          } else if (parapet) {
+            col = mix(vAcc, wallC, step(0.55, fract((vLocalY - topY + 1.1) / 1.1 * 1.0))) * (nl + selfLit);
+          } else if (pier) {
+            col = (crown ? vAcc : wallC * 0.93) * (nl + selfLit);
+          } else if (sy < 0.42) {
+            // 발코니 난간 띠(밝은 판) + 슬래브 끝의 얇은 그림자선
+            vec3 band = crown ? vAcc : wallC * 1.04;
+            col = band * (nl + selfLit);
+            if (sy > 0.39) col *= 0.62;
+          } else if (sy > 0.9) {
+            col = wallC * 0.9 * (nl + selfLit);            // 창 위 인방
+          } else {
+            // 확장형 통창: 하늘이 비친 청록 유리, 세 칸 창살, 일부 세대는 커튼
+            float gx = (ux - 0.14) / 0.86;
+            bool mullion = fract(gx * 3.0) < 0.025 || fract(gx * 3.0) > 0.985;
+            float h1 = hash(cellId + vRnd * 37.0);
+            vec3 sky = mix(vec3(0.16, 0.22, 0.26), vec3(0.38, 0.46, 0.52), hash(cellId * 1.7));
+            sky = mix(sky, vec3(0.70, 0.66, 0.58), step(0.72, h1) * 0.45);   // 커튼
+            // 위쪽이 조금 더 밝게 하늘을 비춘다
+            sky *= 0.85 + 0.3 * smoothstep(0.42, 0.9, sy);
+            float lum = dot(nl, vec3(0.333));
+            vec3 dayGlass = sky * (0.45 + 0.55 * clamp(lum, 0.0, 1.2));
+            float lit = step(h1, 0.62) * uNight;
+            col = mix(dayGlass, homeLight(cellId), lit);
+            if (mullion) col = wallC * 0.95 * (nl + selfLit) + vec3(0.02) * uNight;
+          }
+
+        } else {
+          // ---------------- 상가·저층 ----------------
+          float S = 3.4;
+          float storey = floor(vLocalY / S), sy = fract(vLocalY / S);
+          vec2 cell = vec2(floor(fc.x / 3.0), storey);
+          float cx = fract(fc.x / 3.0);
+          bool ground = vLocalY < 3.4 && vLocalY > 0.35;
+          vec3 wallC = vWall * (0.975 + 0.05 * hash(floor(fc * 5.0)));
+          // 타일 줄눈
+          float joint = min(fract(fc.x / 0.6), fract(fc.y / 0.3));
+          wallC *= mix(0.9, 1.0, smoothstep(0.0, 0.06, joint));
+          wallC *= 1.0 - smoothstep(2.5, 0.0, vLocalY) * 0.12;        // 바닥 쪽 때
+          col = wallC * (nl + selfLit);
+          if (ground) {
+            if (vLocalY < 0.7) col *= 0.6;                            // 하부 걸레받이
+            vec2 shopCell = floor(fc / vec2(4.2, 3.4));
+            vec2 shopIn = fract(fc / vec2(4.2, 3.4));
+            bool shopGlass = vLocalY > 0.7 && vLocalY < 2.75 && shopIn.x > 0.06 && shopIn.x < 0.94 && fract(shopIn.x * 2.0) > 0.03;
+            if (shopGlass) {
+              float open = step(hash(shopCell * 2.3), 0.8);
+              vec3 dayShop = mix(vec3(0.14, 0.17, 0.2), vec3(0.4, 0.47, 0.52), hash(shopCell * 1.9));
+              vec3 nightShop = mix(vec3(0.95, 0.95, 0.9), vec3(1.0, 0.82, 0.55), hash(shopCell * 7.7)) * 1.1;
+              col = mix(dayShop * (nl * 0.5 + 0.4), mix(dayShop * 0.3, nightShop, uNight), open);
+            }
+            // 1층 간판: 유리 위 전체 폭
+            if (vLocalY > 2.75 && vLocalY < 3.3) {
+              vec3 s = signColor(shopCell + vRnd * 13.0);
+              col = s * (nl * 0.6 + 0.25) + s * 0.9 * uNight;
+            }
+          } else if (vLocalY < vH - 0.8) {
+            // 위층: 가로로 긴 창, 일부 칸에 간판
+            bool win = cx > 0.08 && cx < 0.92 && sy > 0.36 && sy < 0.86;
+            bool sign = sy > 0.1 && sy < 0.3 && hash(cell * 1.9 + vRnd) < 0.45;
+            if (win) {
+              float h1 = hash(cell + vRnd * 51.0);
+              vec3 dayGlass = mix(vec3(0.18, 0.22, 0.27), vec3(0.45, 0.53, 0.6), hash(cell * 1.7));
+              float lit = step(h1, 0.6) * uNight;
+              col = mix(dayGlass * (nl * 0.6 + 0.25), homeLight(cell), lit);
+            } else if (sign) {
+              vec3 s = signColor(vec2(floor(fc.x / 6.0), storey) + vRnd * 7.0);
+              col = s * (nl * 0.6 + 0.25) + s * 0.8 * uNight;
+            }
+          } else {
+            col = wallC * 0.85 * (nl + selfLit);                      // 옥상 난간
           }
         }
         gl_FragColor = vec4(col, 1.0);
