@@ -4,9 +4,10 @@
 // hard-coded. This resolves each per platform so smoke/probe/birdseye/portrait/clip run on
 // Windows and Linux too. Set CHROME=<path> to override the browser (any Chromium works, Edge included).
 import {existsSync, mkdtempSync, rmSync} from 'node:fs';
-import {spawnSync} from 'node:child_process';
+import {spawn, spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
 const CANDIDATES = {
   darwin: [
@@ -71,7 +72,17 @@ export function killTree(child) {
     try {
       rmSync(dir, {recursive: true, force: true, maxRetries: 5, retryDelay: 100});
     } catch (e) {
-      console.error(`Could not remove temporary Chrome profile ${dir}: ${e.message}`);
+      // Windows can report Chrome as exited while its GPU process is still releasing files.
+      // Do not hold the caller at Ctrl-C: retry this exact, freshly-created directory in a helper.
+      try {
+        const helper = spawn(process.execPath, [fileURLToPath(new URL('./cleanup-profile.mjs', import.meta.url)), dir],
+          {detached: true, windowsHide: true, stdio: 'ignore'});
+        helper.on('error', () => {});
+        helper.unref();
+        console.warn(`Chrome profile still locked; cleanup deferred: ${dir}`);
+      } catch {
+        console.error(`Could not remove temporary Chrome profile ${dir}: ${e.message}`);
+      }
     }
   }
 }
