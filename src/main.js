@@ -102,7 +102,7 @@ const carMesh = makeCar()
 carMesh.userData.noPick = true      // your own car is not scenery to be edited
 scene.add(carMesh)
 // Your own black Kona. If the file is missing the procedural car simply stays.
-dressWithModel(carMesh, '/models/kona_black.glb').catch(e => console.warn('kona model not loaded:', e))
+dressWithModel(carMesh, '/models/kona2026_black.glb').catch(e => console.warn('kona model not loaded:', e))
 follow(carMesh)
 
 boot('filling the streets with traffic and people…')
