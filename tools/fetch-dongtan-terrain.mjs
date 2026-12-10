@@ -1,0 +1,72 @@
+// Bake the Dongtan area from Mapzen Terrain Tiles' SRTM HGT tile into the game's
+// local XY grid. The game reads only the resulting file; this script needs network.
+// Source: https://registry.opendata.aws/terrain-tiles/ (USGS SRTM, via Mapzen).
+import {readFileSync, writeFileSync} from 'node:fs';
+import {gunzipSync} from 'node:zlib';
+import {buildWorld} from '../src/world/model.js';
+
+const city = JSON.parse(readFileSync('public/data/city.json', 'utf8'));
+const [lat0, lon0] = city.meta.origin;
+const bounds = buildWorld(city).bounds;
+const margin = 100, spacing = 80;
+const minX = bounds.minX - margin, maxX = bounds.maxX + margin;
+const minY = bounds.minY - margin, maxY = bounds.maxY + margin;
+const nx = Math.ceil((maxX - minX) / spacing) + 1;
+const ny = Math.ceil((maxY - minY) / spacing) + 1;
+const R = 6378137, rad = Math.PI / 180;
+const toLat = y => lat0 + y / (R * rad);
+const toLon = x => lon0 + x / (R * rad * Math.cos(lat0 * rad));
+if (Math.floor(toLat(minY)) !== 37 || Math.floor(toLat(maxY)) !== 37 ||
+    Math.floor(toLon(minX)) !== 127 || Math.floor(toLon(maxX)) !== 127) {
+  throw new Error('World extends outside the N37E127 tile');
+}
+
+const url = 'https://s3.amazonaws.com/elevation-tiles-prod/skadi/N37/N37E127.hgt.gz';
+const response = await fetch(url);
+if (!response.ok) throw new Error(`Terrain download failed: ${response.status}`);
+const data = gunzipSync(Buffer.from(await response.arrayBuffer()));
+const side = Math.sqrt(data.length / 2);
+if (!Number.isInteger(side) || side < 2) throw new Error('Invalid HGT tile');
+
+function height(lat, lon) {
+  const x = (lon - 127) * (side - 1), y = (38 - lat) * (side - 1);
+  const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
+  const sample = (col, row) => {
+    const v = data.readInt16BE((row * side + col) * 2);
+    if (v === -32768) throw new Error(`Missing elevation at ${lat}, ${lon}`);
+    return v;
+  };
+  const a = sample(i, j), b = sample(i + 1, j);
+  const c = sample(i, j + 1), d = sample(i + 1, j + 1);
+  return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+}
+
+let heights = [];
+for (let j = 0; j < ny; j++) {
+  const y = minY + j * (maxY - minY) / (ny - 1);
+  for (let i = 0; i < nx; i++) {
+    const x = minX + i * (maxX - minX) / (nx - 1);
+    heights.push(height(toLat(y), toLon(x)));
+  }
+}
+// SRTM predates many Dongtan roads and includes surface/building artifacts. Soften the sampled
+// field before driving on it; raw samples produced implausible 30%+ grades on major roads.
+for (let pass = 0; pass < 12; pass++) {
+  const next = heights.slice();
+  for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
+    const k = j * nx + i;
+    next[k] = heights[k] * 0.5 + (heights[k - 1] + heights[k + 1] + heights[k - nx] + heights[k + nx]) * 0.125;
+  }
+  heights = next;
+}
+// Match the game's triangular interpolation at the local origin, making groundHeight(0, 0) zero.
+const gx = -minX * (nx - 1) / (maxX - minX), gy = -minY * (ny - 1) / (maxY - minY);
+const ix = Math.floor(gx), iy = Math.floor(gy), fx = gx - ix, fy = gy - iy;
+const h00 = heights[iy * nx + ix], h10 = heights[iy * nx + ix + 1];
+const h01 = heights[(iy + 1) * nx + ix], h11 = heights[(iy + 1) * nx + ix + 1];
+const base = fx >= fy ? h00 + (h10 - h00) * fx + (h11 - h10) * fy : h00 + (h11 - h01) * fx + (h01 - h00) * fy;
+heights = heights.map(h => Math.round((h - base) * 100) / 100);
+const field = {nx, ny, minX, maxX, minY, maxY, heights, base: Math.round(base * 100) / 100,
+  source: 'USGS SRTM via Mapzen Terrain Tiles', sourceUrl: url};
+writeFileSync('public/data/heightfield.json', JSON.stringify(field));
+console.log(`terrain: ${nx}x${ny}, origin ${field.base}m, range ${Math.min(...heights)}..${Math.max(...heights)}m`);

@@ -26,7 +26,7 @@ npm run build        # dist/ 로 빌드
 
 - `src/main.js`: 진입점과 프레임 루프. 시계, 입력, 차, 카메라를 가진다. 플레이어 차는 여기서 `makeCar()`로 만든 뒤 `dressWithModel()`로 코나 모델을 입힌다.
 - `src/world/model.js`: `buildWorld(city)`가 `public/data/city.json`(OSM 원본)을 도로 그래프·건물·장애물 그리드로 바꾼다. **순수 함수, Three.js 없음.** 도로 폭 표는 `ROAD_KINDS`.
-- `src/world/terrain.js`: 높이맵(지형). 렌더러와 물리가 같이 쓴다. **지금은 높이맵 파일이 없어서 땅이 평평하다.**
+- `src/world/terrain.js`: 높이맵(지형). 렌더러와 물리가 같이 쓴다. 동탄 위성 고도를 평활화한 약 80m 격자이므로 실제 도로·고가도로 높이와 차이가 있을 수 있다.
 - `src/render/scene.js`: 렌더러. 건물은 병합된 지오메트리 하나에 절차적 외관 셰이더를 쓴다. 높이 20m 이상은 한국 아파트(미색 벽·발코니 띠·화강석 저층부·꼭대기 색 띠), 그 미만은 상가·저층(타일 벽·간판) 외관이다. OSM 건물에 용도 태그가 없어서 높이로만 나눈다. 도로·인도는 병합, 나무·가로등·소품은 InstancedMesh.
 - `src/render/kona.js`: glTF 모델을 플레이어 차 "리그"에 입힌다. 원래 절차적 차의 메시만 숨기고 라이트·바퀴 피벗(`wheelFL/FR/RL/RR`)·userData는 그대로 둔다. 그래서 시뮬레이션 코드는 손댈 필요가 없다.
 - `src/render/*.js`: `car.js`(NPC·경찰 차량), `decor.js`, `townhouse.js`, `streetprops.js`, `parks.js`, `airport.js`, `critters.js`, `eastereggs.js`.
@@ -54,7 +54,7 @@ three.x = map.x     three.z = -map.y
   기본 서버 `overpass-api.de`가 시간 초과되면 위 미러를 쓴다. 공용 API이므로 짧은 간격으로 반복 호출하지 않는다.
 - 동탄 OSM 현황(받은 시점 기준): 도로 1,366, 건물 2,000(아파트 774, 그중 84%는 `building:levels` 있음), 신호등 40, 횡단보도 935. **신호등이 실제보다 훨씬 적다.**
 - 건물 높이: `height` 태그를 우선 쓰고, 없으면 `building:levels × 3.2m`, 둘 다 없으면 3층으로 친다(룩셈부르크 기준 기본값이다. 동탄 아파트에는 맞지 않는다).
-- `heightfield.json`(지형), `findel.json`(룩셈부르크 공항)은 지역 전용이라 뺐다. `fetch-terrain.mjs`, `bake-terrain.py`도 룩셈부르크 LiDAR용이다.
+- `heightfield.json`은 `node tools/fetch-dongtan-terrain.mjs`로 만든 동탄 지형이다. USGS SRTM을 Mapzen Terrain Tiles에서 받아 평활화한 근사치다. `findel.json`은 룩셈부르크 공항이라 뺐다. `fetch-terrain.mjs`, `bake-terrain.py`는 룩셈부르크 LiDAR용이다.
 
 ## 아직 룩셈부르크 그대로인 것 (함정)
 
@@ -67,7 +67,7 @@ three.x = map.x     three.z = -map.y
 
 코드를 읽는 것만으로는 확인이 안 된다. 실제로 띄워서 화면이나 숫자로 확인한다.
 - `npm run dev`로 띄우고 브라우저에서 운전해 본다. 로딩 바가 사라질 때까지 기다린다(일반 PC 기준 약 10초).
-- 콘솔 에러를 본다. `findel.json`, `heightfield.json`의 404는 의도된 것이라 무시한다.
+- 콘솔 에러를 본다. `findel.json`의 404는 의도된 것이라 무시한다.
 - 레이아웃 문제는 C(위에서 보기)나 M(전체 지도)으로 본다. 차 안에서는 배치가 안 보인다.
 - 헤드리스 도구(`npm run smoke` 등)는 종료할 때 자기가 띄운 크롬을 죽인다. 그 처리를 지우지 않는다. 기본 경로에 브라우저가 없으면 `CHROME` 환경변수로 실행 파일을 지정한다.
 

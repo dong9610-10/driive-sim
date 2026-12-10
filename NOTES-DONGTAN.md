@@ -11,7 +11,8 @@ npm run dev
 
 ## 원본에서 바꾼 점
 - `public/data/city.json`: 동탄 반송동~동탄호수공원 OpenStreetMap 데이터 (BBOX `37.160,127.065,37.202,127.115`)
-- `public/data/heightfield.json`, `findel.json` 제거: 룩셈부르크 전용 지형·공항 데이터라서 뺐어요. 그래서 지금은 땅이 평평해요.
+- `public/data/findel.json` 제거: 룩셈부르크 전용 공항 데이터라서 뺐어요.
+- `public/data/heightfield.json`: 동탄의 USGS SRTM 고도를 Mapzen Terrain Tiles에서 받아 약 80m 격자로 바꾸고 평활화했어요 (`node tools/fetch-dongtan-terrain.mjs`). 과거 위성 자료를 가공한 근사 지형이라 새 도로와 고가도로의 실제 높이와 다를 수 있어요. 출처: [Mapzen Terrain Tiles](https://registry.opendata.aws/terrain-tiles/), USGS SRTM. 자료 확인: 2026-12-10.
 - `src/render/kona.js` + `public/models/kona2026_black.glb`: 플레이어 차를 검정 신형 코나로 교체
   - 모델: Sketchfab의 "2026 Hyundai Kona Limited" (CC BY, 원작자 표시 필요). 차체를 하늘색에서 검정 메탈릭으로, 실제 길이 4.35m로 맞추고 폴리곤을 약 23만 개로 줄였어요.
   - 아직 바퀴가 따로 돌지 않아요 (모델에서 바퀴가 차체와 한 덩어리).
@@ -30,7 +31,7 @@ npm run dev
 ## 남은 할 일
 - 아파트 외관 다듬기: 동 번호·브랜드 로고, 창 없는 측벽, 타워형 아파트 구분
 - 신호등 추가 (OSM에 동탄 신호등이 40개뿐)
-- 동탄 지형(고도) 넣기
+- 동탄 지형을 직접 운전해 확인하고 고가도로·교량 높이를 보완하기 (현재 자료는 평활화한 위성 고도)
 - 룩셈부르크 위치에 박혀 있던 이스터에그(스파이더맨, 공룡 등) 정리
 - 코나 바퀴 분리 (돌고 조향되게)
 - `README.md`, `BACKLOG.md`는 원본(룩셈부르크) 내용 그대로예요
