@@ -61,6 +61,8 @@ const world = buildWorld(city, findel)
 world.findel = findel
 configureTerrain(world)
 world.parcels = city.parcels ?? []     // cut by tools/parcels.mjs; the land under everything
+const signals = createSignals(world)  // inferred candidates remain off until display is ready
+world.signalState = signals          // available while the renderer builds directional heads
 
 // S3: the simulation starts reading the terrain. groundAt takes WORLD MAP coordinates with +y
 // north; groundHeight takes Three's z, which is -mapY — the sign lives here, in one place, rather
@@ -106,10 +108,8 @@ dressWithModel(carMesh, '/models/kona2026_black.glb').catch(e => console.warn('k
 follow(carMesh)
 
 boot('filling the streets with traffic and people…')
-const signals = createSignals(world)
 const crowd = createPedestrians(world, scene, signals)
 const police = createPolice(world, scene, makeCar, signals)
-world.signalState = signals          // published so the renderer can light the right lamp
 const traffic = createTraffic(world, scene, signals)
 const vehicleBodies = createVehicleBodies(car, traffic, police)
 const carVisual = createCarVisual(carMesh)
@@ -312,6 +312,7 @@ function frame(now) {
 
     if (crowdsOn) crowd.update(dt, car, clock, chase.ready ? chase : null, vehicleBodies.update(crowdsOn))
     clock += dt
+    signals.tick(clock)
     // The crowd is passed in so traffic can knock people over. It updates BEFORE this call, so
     // the bucket grid traffic reads holds this frame's positions.
     if (crowdsOn) traffic.update(dt, car, clock, chase.ready ? chase : null, crowd)

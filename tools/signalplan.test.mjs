@@ -13,8 +13,14 @@ test('signal proposals are deterministic, separated and near mapped crossings', 
   for (let i = 0; i < points.length; i++) {
     const p = points[i];
     assert.ok(p.major >= 2 && p.nearestCrossing <= 40);
-    for (const q of world.signals) assert.ok(Math.hypot(p.x - q[0], p.y - q[1]) >= 50);
-    for (let j = 0; j < i; j++) assert.ok(Math.hypot(p.x - points[j].x, p.y - points[j].y) >= 50);
+    for (const id of p.nodes) {
+      const n = world.nodes[id];
+      for (const q of world.signals) assert.ok(Math.hypot(n.x - q[0], n.y - q[1]) >= 120);
+      for (let j = 0; j < i; j++) for (const other of points[j].nodes) {
+        const m = world.nodes[other];
+        assert.ok(Math.hypot(n.x - m.x, n.y - m.y) >= 120);
+      }
+    }
   }
   assert.deepEqual(planAdditionalSignals({...world, crossings: []}), []);
 });

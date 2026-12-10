@@ -1,136 +1,80 @@
-// Traffic lights.
-//
-// The state machine and who must stop live here; the signal heads themselves are the renderer's.
-// This module never touches a mesh — it publishes a phase per junction and a helper that answers
-// "may a car on this edge enter this junction right now", and the renderer reads the same phase to
-// light the correct lamp.
-//
-// Phases are derived from the clock and a per-junction offset rather than stored and ticked. That
-// makes them deterministic: the same second always gives the same state, a reload does not
-// desynchronise anything, and there is no accumulated drift to debug at four in the morning.
+// The simulation owns phases; the renderer reads the stable list and lights snapshot.
+import {groupApproaches, intersectionClusters, planAdditionalSignals} from './signalplan.js';
 
-/** Seconds. One full cycle: group A green, both red briefly, group B green, both red. */
-const GREEN = 11
-const AMBER = 2.4
-const ALL_RED = 1.2
-const HALF = GREEN + AMBER + ALL_RED
-const CYCLE = HALF * 2
+const GREEN = 11, AMBER = 2.4, ALL_RED = 1.2;
+const HALF = GREEN + AMBER + ALL_RED, CYCLE = HALF * 2;
+export const STOP_LINE = 7;
+export const GREEN_LIGHT = 'green', AMBER_LIGHT = 'amber', RED_LIGHT = 'red';
+const code = {[RED_LIGHT]: 0, [AMBER_LIGHT]: 1, [GREEN_LIGHT]: 2};
 
-/** A junction needs at least this many approaches to be worth signalising. */
-const MIN_DEGREE = 3
-/** Metres before the junction where a car must have stopped. */
-export const STOP_LINE = 7
-
-export const GREEN_LIGHT = 'green'
-export const AMBER_LIGHT = 'amber'
-export const RED_LIGHT = 'red'
-
-/**
- * Build the signalised junctions.
- *
- * `world.signals`, when the fetcher provides it, is a list of real OSM traffic-signal coordinates;
- * each is snapped to its nearest graph node. Without it, the busiest junctions are signalised
- * instead, so the system works either way and simply gets more honest when the data arrives.
- */
-export function createSignals(world) {
-  const junctions = new Map()   // nodeId -> {id, x, y, groupOf: Map(edgeId -> 0|1), offset}
-
-  const candidates = []
-  if (Array.isArray(world.signals) && world.signals.length) {
-    for (const [sx, sy] of world.signals) {
-      let best = null
+export function createSignals(world, {extra = false} = {}) {
+  const clusters = intersectionClusters(world);
+  const byNode = new Map();
+  for (const members of clusters) for (const id of members) byNode.set(id, members);
+  const selected = new Map();
+  const select = node => {
+    if (!node || node.edges.length < 3) return;
+    const members = byNode.get(node.id) ?? [node.id];
+    selected.set(members[0], members);
+  };
+  if (world.signals?.length) {
+    for (const [x, y] of world.signals) {
+      let best = null;
       for (const node of world.nodes) {
-        if (node.edges.length < 2) continue
-        const d2 = (node.x - sx) ** 2 + (node.y - sy) ** 2
-        if (!best || d2 < best.d2) best = {node, d2}
+        if (node.edges.length < 3) continue;
+        const d = Math.hypot(node.x - x, node.y - y);
+        if (d < 30 && (!best || d < best.d)) best = {node, d};
       }
-      // A signal more than 30m from any junction is signalling something we did not model.
-      if (best && best.d2 < 30 * 30) candidates.push(best.node)
+      if (best) select(best.node);
     }
   } else {
-    for (const node of world.nodes) if (node.edges.length >= MIN_DEGREE) candidates.push(node)
+    for (const node of world.nodes) select(node);
+  }
+  if (extra) for (const proposal of planAdditionalSignals(world)) select(world.nodes[proposal.nodeId]);
+
+  const junctions = new Map(), list = [];
+  for (const members of [...selected.values()].sort((a, b) => a[0] - b[0])) {
+    const nodes = members.map(id => world.nodes[id]);
+    const approaches = groupApproaches(world, members);
+    if (approaches.length < 3) continue;
+    const slot = list.length, id = members[0], offset = (id * 7.37) % CYCLE;
+    list.push({id, x: nodes.reduce((s, n) => s + n.x, 0) / nodes.length,
+      y: nodes.reduce((s, n) => s + n.y, 0) / nodes.length, approaches});
+    for (const node of nodes) {
+      const groupOf = new Map(approaches.filter(a => a.nodeId === node.id).map(a => [a.edgeId, a.group]));
+      junctions.set(node.id, {id: node.id, x: node.x, y: node.y, groupOf, offset, slot});
+    }
   }
 
-  for (const node of candidates) {
-    if (junctions.has(node.id)) continue
-
-    // Sort the approaches into two opposing groups. A bearing and its reverse are the same street,
-    // so the angle is taken mod 180 and split about the median — which turns a crossroads into the
-    // two phases a driver expects rather than four independent arms.
-    const bearings = []
-    for (const edgeId of node.edges) {
-      const edge = world.edges[edgeId]
-      if (!edge) continue
-      const far = edge.a === node.id ? edge.pts[1] : edge.pts[edge.pts.length - 2]
-      if (!far) continue
-      let deg = (Math.atan2(far[1] - node.y, far[0] - node.x) * 180) / Math.PI
-      deg = ((deg % 180) + 180) % 180
-      bearings.push({edgeId, deg})
-    }
-    if (bearings.length < MIN_DEGREE) continue
-
-    const sorted = [...bearings].sort((p, q) => p.deg - q.deg)
-    const pivot = sorted[Math.floor(sorted.length / 2)].deg
-    const groupOf = new Map()
-    for (const b of bearings) {
-      // Distance on a circle of 180 degrees, so 5 and 175 are neighbours rather than opposites.
-      const raw = Math.abs(b.deg - pivot)
-      const gap = Math.min(raw, 180 - raw)
-      groupOf.set(b.edgeId, gap < 45 ? 0 : 1)
-    }
-
-    junctions.set(node.id, {
-      id: node.id,
-      x: node.x,
-      y: node.y,
-      groupOf,
-      // Deterministic per-junction offset, so the whole city does not blink in unison.
-      offset: (node.id * 7.37) % CYCLE,
-    })
-  }
-
-  /** The light shown to `group` (0 or 1) at this junction, at time `t` seconds. */
   function lightFor(junction, group, t) {
-    const phase = (t + junction.offset) % CYCLE
-    const mine = group === 0 ? phase : phase - HALF
-    const within = ((mine % CYCLE) + CYCLE) % CYCLE
-    if (within < GREEN) return GREEN_LIGHT
-    if (within < GREEN + AMBER) return AMBER_LIGHT
-    return RED_LIGHT
+    const within = (((t + junction.offset - (group === 0 ? 0 : HALF)) % CYCLE) + CYCLE) % CYCLE;
+    if (within < GREEN) return GREEN_LIGHT;
+    if (within < GREEN + AMBER) return AMBER_LIGHT;
+    return RED_LIGHT;
   }
-
+  const lights = new Uint8Array(list.length * 2);
+  const tick = t => {
+    for (let i = 0; i < list.length; i++) {
+      const junction = junctions.get(list[i].id);
+      lights[i * 2] = code[lightFor(junction, 0, t)];
+      lights[i * 2 + 1] = code[lightFor(junction, 1, t)];
+    }
+  };
+  tick(0);
   return {
-    junctions,
-
-    /** Published for the renderer: what each junction is showing right now. */
-    lightFor,
-
-    /**
-     * May something on `edgeId` enter `nodeId` now?
-     *
-     * Amber counts as go for anything already committed — a car that would have to brake harder
-     * than it can stop for is better off through the junction, which is also what a driver does.
-     */
+    junctions, list, lights, tick, lightFor,
     mayEnter(nodeId, edgeId, t, committed = false) {
-      const junction = junctions.get(nodeId)
-      if (!junction) return true
-      const group = junction.groupOf.get(edgeId)
-      if (group === undefined) return true
-      const light = lightFor(junction, group, t)
-      if (light === GREEN_LIGHT) return true
-      if (light === AMBER_LIGHT) return committed
-      return false
+      const junction = junctions.get(nodeId), group = junction?.groupOf.get(edgeId);
+      if (group === undefined) return true;
+      const light = lightFor(junction, group, t);
+      return light === GREEN_LIGHT || (light === AMBER_LIGHT && committed);
     },
-
-    /** The junction a point is approaching on this edge, if it is close enough to matter. */
     ahead(edge, dir, t, x, y) {
-      const nodeId = dir > 0 ? edge.b : edge.a
-      const junction = junctions.get(nodeId)
-      if (!junction) return null
-      const dist = Math.hypot(junction.x - x, junction.y - y)
-      if (dist > 45) return null
-      const group = junction.groupOf.get(edge.id)
-      return {junction, dist, group, light: lightFor(junction, group ?? 0, t)}
+      const nodeId = dir > 0 ? edge.b : edge.a, junction = junctions.get(nodeId);
+      const group = junction?.groupOf.get(edge.id);
+      if (group === undefined) return null;
+      const dist = Math.hypot(junction.x - x, junction.y - y);
+      return dist > 45 ? null : {junction, dist, group, light: lightFor(junction, group, t)};
     },
-  }
+  };
 }
