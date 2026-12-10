@@ -203,8 +203,6 @@ export function createScene(world) {
   // --- fountain jets: one Points cloud over all real fountains, arcing water stepped in update()
   const fountainJets = buildFountainJets(world.fountains ?? []);
   if (fountainJets) scene.add(fountainJets.points);
-  const signals = buildSignals(world);
-  scene.add(signals.group);
   scene.add(buildCathedral(world));
   // --- buildings: ONE merged geometry, procedural facade shader ----------------------------
   const buildings = buildBuildings(world);
@@ -356,6 +354,9 @@ export function createScene(world) {
   // augmented trees, ~4,900 synthetic lamps and 1,328 pieces of furniture below were never in any
   // collision structure at all. One registration of the FINAL positions fixes both, the same way
   // `registerBuildings` already hands back the synthetic townhouses.
+  // 신호 기둥은 나무·가로등·소품이 다 놓인 뒤에 세운다: 기둥이 그것들의 충돌 원을 피해야 한다.
+  const signals = buildSignals(world, [...trees.props, ...lamps.props, ...furniture.props]);
+  scene.add(signals.group);
   if (world.registerProps) {
     const registered = world.registerProps([...trees.props, ...lamps.props, ...furniture.props, ...signals.props]);
     console.info(`obstacles: ${trees.props.length} trees + ${lamps.props.length} lamps + ` +

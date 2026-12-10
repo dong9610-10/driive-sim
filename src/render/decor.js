@@ -4,6 +4,8 @@
 import * as THREE from 'three';
 import {groundHeight, seatGroundUnder} from '../world/terrain.js';
 import {shoveClear, inFootprint} from './clearance.js';
+import {PROP_KINDS} from '../world/model.js';
+import {CAR_RADIUS} from '../game/car.js';
 
 // Every prop is placed at a map point (x, mapY); its world Y is the TERRAIN height there plus its
 // own local offset y. gy(p) is the ground under a map point, so `makeTranslation(p[0], gy(p)+off, -p[1])`
@@ -500,10 +502,12 @@ export function buildCathedral(world) {
 const SIG_POLE_H = 6.2, SIG_ARM_Y = 5.75, SIG_LAMP_DX = 0.42;
 const SIG_LIT = [[1.0, 0.10, 0.06], [1.0, 0.62, 0.04], [0.08, 1.0, 0.62]];   // 빨강, 노랑, 초록(청록 계열)
 const SIG_DIM = 0.07;
-const SIG_CLEAR = 0.6;      // 기둥과 차도 가장자리 사이에 남길 여유(m)
-const SIG_ARM_MAX = 9;
+const SIG_ARM_MAX = 12;     // 한국 교차로의 가로형 신호등 팔은 10m를 넘는 것도 흔하다
 const STOP_EYE = 9;        // 정지선 근처 운전자 눈 위치: 노드에서 진입로 쪽으로(m)
 const SIG_POLE_R = 0.16;   // 충돌 반경: 기둥 밑동(0.13) + 약간
+// 차도 가장자리에서 기둥까지 최소 거리. 차 중심이 차도 안에 있는 한 기둥 충돌 원(CAR_RADIUS + 기둥)에
+// 닿지 않게 한다. 0.6m였을 때는 330개 중 279개가 차도 안의 차와 부딪힐 수 있었다(코덱스 리뷰).
+const SIG_ROAD_CLEAR = CAR_RADIUS + SIG_POLE_R + 0.05;
 // 운전자 눈에서 신호등까지 가로 방향으로 건물 footprint를 지나가는지. 신호등은 5m 높이라 저층도 가린다.
 function sightBlocked(world, [ex, ey], [hx, hy]) {
   const L = Math.hypot(hx - ex, hy - ey), steps = Math.ceil(L / 1.5);
@@ -513,14 +517,35 @@ function sightBlocked(world, [ex, ey], [hx, hy]) {
   }
   return false;
 }
-export function buildSignals(world) {
+// placed: 이미 놓인 점 장애물 [{x, y, kind, r?}](나무·가로등·소품). 기둥이 그 충돌 원과 겹치지 않게 한다.
+export function buildSignals(world, placed = []) {
   const state = world.signalState;
   const list = state?.list ?? [];
   const t0 = performance.now();
   const masts = [];   // 이미 세운 기둥 [x, y]: 같은 모서리에 겹쳐 세우지 않는다
-  let dropped = 0, blocked = 0;
+  let dropped = 0, blocked = 0, shared = 0;
+  const droppedAt = [];   // 신호등을 못 단 진입로 nodeId/edgeId: 시뮬레이션은 신호를 지키는데 화면엔 없다
+  // 기존 소품을 4m 격자에 넣어 두고 후보마다 주변 칸만 본다.
+  const CELL = 4, cells = new Map();
+  for (const p of placed) {
+    const k = Math.floor(p.x / CELL) + ':' + Math.floor(p.y / CELL);
+    const rr = (p.r ?? PROP_KINDS[p.kind]?.r ?? 0.5);
+    (cells.get(k) ?? cells.set(k, []).get(k)).push([p.x, p.y, rr]);
+  }
+  const occupied = (x, y) => {
+    if (masts.some(p => (p[0] - x) ** 2 + (p[1] - y) ** 2 < 1.5 * 1.5)) return true;
+    const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
+    for (let i = cx - 1; i <= cx + 1; i++) for (let j = cy - 1; j <= cy + 1; j++) {
+      for (const [px, py, rr] of cells.get(i + ':' + j) ?? []) {
+        const need = rr + SIG_POLE_R + 0.3;
+        if ((px - x) ** 2 + (py - y) ** 2 < need * need) return true;
+      }
+    }
+    return false;
+  };
   const heads = [];   // {slot: 2*listIndex+group, x, y, ux, uy (진입 차량 쪽을 향하는 방향), mast:[x,y], armLen}
   list.forEach((j, li) => {
+    const junctionMasts = [];
     for (const a of j.approaches) {
       if (!a.inbound) continue;
       const node = world.nodes[a.nodeId], edge = world.edges[a.edgeId];
@@ -541,43 +566,65 @@ export function buildSignals(world) {
       if (!cross) cross = 5;
       const d = reach + cross + 2.5;
       const half = (edge.width ?? 8) / 2;
-      // 진입 차선의 가운데: 양방향이면 오른쪽 절반의 가운데, 일방이면 도로 가운데.
+      // 진입 차선의 가운데: 양방향이면 오른쪽 절반의 가운데, 일방이면 도로 가운데. 신호등 본체는 반드시
+      // 이 위(±0.2m)에 온다. 팔이 SIG_ARM_MAX보다 길어야 닿는 자리는 후보에서 뺀다.
       const lane = edge.oneway ? 0 : half / 2;
-      // 기둥 자리 찾기. 진입로 축 기준 좌표(s: 진행 방향, t: 오른쪽)로 후보를 깔고, 차도(world.onRoad,
-      // 모든 도로의 실제 폭)·건물 footprint·다른 신호 기둥을 피하는 자리 중 원하는 자리(건너편 우측)에
-      // 가장 가까운 곳을 고른다. 진입로 폭만 보고 세우면 건너편의 다른 차도나 분리 차로의 반대편
-      // 차로 위에 서게 된다. 건너편에 자리가 없으면 정지선 쪽 우측 모서리로 물러난다.
-      // 고른 자리에서 정지선의 운전자 눈 → 신호등 사이에 건물이 끼면 그다음 후보를 쓴다.
+      // 기둥 자리 찾기. 진입로 축 기준 좌표(s: 진행 방향, σt: 오른쪽이 +)로 후보를 깔고, 원하는 자리
+      // (건너편 우측)에 가까운 순서로 아래를 모두 통과하는 첫 자리를 쓴다.
+      //   - 차도 밖이면서 차가 차도 안에 있는 한 닿지 않을 만큼 떨어질 것: world.onRoad(여유 SIG_ROAD_CLEAR)
+      //   - 건물 footprint 밖, 다른 신호 기둥과 기존 소품(나무·가로등·쉼터 등)의 충돌 원과 겹치지 않을 것
+      //   - 정지선 근처 운전자 눈에서 신호등까지 건물이 가리지 않을 것(안 되면 첫 통과 자리)
+      // 창 순서: 건너편 우측 → 정지선 쪽 우측 → 건너편 좌측(중앙분리대·좌측 모서리) → 주변 넓게(양쪽).
       const eye = [node.x + ux * STOP_EYE + rx * lane, node.y + uy * STOP_EYE + ry * lane];
       const cands = [];
-      const t0 = half + 1.3;
-      // 세 번째 창: 그래도 없으면 교차로 주변 우측을 넓게(차로가 여러 갈래로 얽힌 곳).
-      for (const [sMin, sMax, penalty, tMax] of [[d - 3, d + 12, 0, 8], [-STOP_EYE - 8, -3, 25, 8], [-30, d + 20, 60, 16]]) {
-        for (let s = sMin; s <= sMax; s += 1) {
-          for (let t = half + 0.6; t <= half + tMax; t += 0.5) {
-            cands.push({x: node.x + vx * s + rx * t, y: node.y + vy * s + ry * t, t,
-              cost: Math.abs(s - d) * (penalty ? 0.3 : 1) + 1.5 * Math.abs(t - t0) + penalty});
+      const tWant = half + SIG_ROAD_CLEAR + 0.3;
+      for (const [sMin, sMax, penalty, tMax, sides] of [
+        [d - 3, d + 12, 0, 8, [1]], [-STOP_EYE - 8, -3, 25, 8, [1]], [d - 3, d + 12, 35, 8, [-1]],
+        [-30, d + 20, 60, 16, [1, -1]]]) {
+        for (const side of sides) {
+          for (let s = sMin; s <= sMax; s += 1) {
+            for (let t = half + SIG_ROAD_CLEAR; t <= half + tMax; t += 0.5) {
+              const lat = side * t, armLen = Math.abs(lat - lane) + 0.4;
+              if (armLen > SIG_ARM_MAX) continue;
+              cands.push({x: node.x + vx * s + rx * lat, y: node.y + vy * s + ry * lat, lat, armLen,
+                cost: Math.abs(s - d) * (penalty ? 0.3 : 1) + 1.5 * Math.abs(t - tWant) + penalty});
+            }
           }
         }
       }
       // 싼 후보부터 검사하고 처음 통과한 자리에서 멈춘다(전부 검사하면 330개에 1.6초가 걸렸다).
       cands.sort((p, q) => p.cost - q.cost);
+      const headAt = (mx, my, lat, armLen) => {
+        const dir = Math.sign(lane - lat) || 1;   // 팔 방향: 기둥에서 진입 차선 쪽
+        return {adx: rx * dir, ady: ry * dir, hx: mx + rx * dir * (armLen - 0.6), hy: my + ry * dir * (armLen - 0.6)};
+      };
       let pick = null, firstClear = null, tried = 0;
       for (const c of cands) {
-        if (world.onRoad(c.x, c.y, SIG_CLEAR) || inFootprint(world, c.x, c.y)) continue;
-        if (masts.some(p => (p[0] - c.x) ** 2 + (p[1] - c.y) ** 2 < 1.5 * 1.5)) continue;
-        const armLen = Math.min(SIG_ARM_MAX, Math.max(2, c.t - lane + 0.4));
-        const cand = {c, armLen, hx: c.x - rx * (armLen - 0.6), hy: c.y - ry * (armLen - 0.6)};
+        if (world.onRoad(c.x, c.y, SIG_ROAD_CLEAR) || inFootprint(world, c.x, c.y)) continue;
+        if (occupied(c.x, c.y)) continue;
+        const cand = {mast: [c.x, c.y], armLen: c.armLen, ...headAt(c.x, c.y, c.lat, c.armLen), own: true};
         firstClear ??= cand;
         if (!sightBlocked(world, eye, [cand.hx, cand.hy])) { pick = cand; break; }
         if (++tried >= 60) break;
       }
-      if (!firstClear) { dropped++; continue; }
-      if (!pick) { pick = firstClear; blocked++; }
-      const mast = [pick.c.x, pick.c.y];
-      masts.push(mast);
+      if (!pick && firstClear) { pick = firstClear; blocked++; }
+      if (!pick) {
+        // 세울 자리가 없으면 같은 교차로에 이미 선 기둥에 팔을 하나 더 단다(한국 교차로에 흔한 한 기둥 여러 팔).
+        // 기둥은 이미 충돌체로 등록되므로 새 충돌체가 없다. 신호등을 빼 버리면 시뮬레이션은 이 진입로에서
+        // 빨간불에 차를 세우는데 화면에는 신호가 없게 된다 — 그래서 빼지 않는다.
+        let best = null;
+        for (const m of junctionMasts) {
+          const s = (m[0] - node.x) * vx + (m[1] - node.y) * vy, lat = (m[0] - node.x) * rx + (m[1] - node.y) * ry;
+          const armLen = Math.abs(lat - lane) + 0.4;
+          if (s < -3 || armLen > SIG_ARM_MAX + 3) continue;          // 운전자 앞쪽, 팔이 닿는 범위
+          const cost = Math.abs(s - d) + armLen;
+          if (!best || cost < best.cost) best = {cost, mast: m, armLen, ...headAt(m[0], m[1], lat, armLen), own: false};
+        }
+        if (best) { pick = best; shared++; } else { dropped++; droppedAt.push(a.nodeId + '/' + a.edgeId); continue; }
+      }
+      if (pick.own) { masts.push(pick.mast); junctionMasts.push(pick.mast); }
       heads.push({slot: 2 * li + a.group, nodeId: a.nodeId, edgeId: a.edgeId, x: pick.hx, y: pick.hy,
-        ux, uy, rx, ry, mast, armLen: pick.armLen});
+        ux, uy, rx, ry, adx: pick.adx, ady: pick.ady, mast: pick.mast, armLen: pick.armLen, own: pick.own});
     }
   });
   const n = heads.length;
@@ -596,9 +643,11 @@ export function buildSignals(world) {
   const up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
   heads.forEach((h, i) => {
     const base = gy(h.mast);
-    m.makeTranslation(h.mast[0], base, -h.mast[1]); poles.setMatrixAt(i, m);
-    // 팔: 기둥에서 차로 쪽(진행 방향 왼쪽)으로. 로컬 +X를 월드 (-rx, 0, ry) 방향으로 돌린다.
-    q.setFromAxisAngle(up, Math.atan2(-h.ry, -h.rx));
+    // 같은 기둥에 팔을 더 단 신호등은 기둥을 또 그리지 않는다(크기 0).
+    if (h.own) m.makeTranslation(h.mast[0], base, -h.mast[1]); else m.makeScale(0, 0, 0);
+    poles.setMatrixAt(i, m);
+    // 팔: 기둥에서 진입 차선 쪽으로. 로컬 +X를 지도 방향 (adx, ady) = 월드 (adx, 0, -ady)로 돌린다.
+    q.setFromAxisAngle(up, Math.atan2(h.ady, h.adx));
     s.set(h.armLen, 1, 1);
     m.compose(p.set(h.mast[0], base + SIG_ARM_Y, -h.mast[1]), q, s); arms.setMatrixAt(i, m);
     // 등 앞면(로컬 +Z)이 진입 차량 쪽(u)을 보게 한다.
@@ -633,13 +682,15 @@ export function buildSignals(world) {
     }
     if (dirty) lamps.instanceColor.needsUpdate = true;
   };
-  console.info(`traffic signals: ${n} heads on ${list.length} junctions (${dropped} without a clear kerb, ${blocked} with a blocked view, placed in ${(performance.now() - t0).toFixed(0)}ms)`);
-  window.__props = Object.assign(window.__props ?? {}, {signalHeads: n, signals: list.length, signalDropped: dropped, signalBlocked: blocked});
+  console.info(`traffic signals: ${n} heads on ${list.length} junctions (${dropped} dropped, ${shared} on a shared mast, ${blocked} with a blocked view, placed in ${(performance.now() - t0).toFixed(0)}ms)`);
+  // 빠진 신호등은 화면과 시뮬레이션이 어긋난 상태라 조용히 넘기지 않는다(현재 데이터에서는 0).
+  if (droppedAt.length) console.warn(`traffic signals: no place for a head on ${droppedAt.length} approaches (node/edge): ${droppedAt.join(', ')}`);
+  window.__props = Object.assign(window.__props ?? {}, {signalHeads: n, signals: list.length, signalDropped: dropped, signalShared: shared, signalBlocked: blocked});
   // 검증용: 신호등 i의 위치·방향·현재 표시 색을 렌더러 쪽에서 그대로 꺼내 볼 수 있게.
-  const debug = () => heads.map((h, i) => ({slot: h.slot, nodeId: h.nodeId, edgeId: h.edgeId, mast: h.mast, x: h.x, y: h.y, ux: h.ux, uy: h.uy, shown: shown[i]}));
+  const debug = () => heads.map((h, i) => ({slot: h.slot, nodeId: h.nodeId, edgeId: h.edgeId, mast: h.mast, own: h.own, armLen: h.armLen, x: h.x, y: h.y, ux: h.ux, uy: h.uy, shown: shown[i]}));
   const group = new THREE.Group(); group.add(poles, arms, housings, lamps);
   group.name = 'signals'; group.userData.debug = debug;
   // 그려진 기둥 = 충돌하는 기둥(INTERFACES.md §4). 부러지지 않는 고정 장애물(bollard 종류, 반경만 덮어씀).
-  const props = heads.map(h => ({x: h.mast[0], y: h.mast[1], kind: 'bollard', r: SIG_POLE_R}));
+  const props = heads.filter(h => h.own).map(h => ({x: h.mast[0], y: h.mast[1], kind: 'bollard', r: SIG_POLE_R}));
   return {group, update, debug, props};
 }
