@@ -1104,7 +1104,7 @@ function buildPontRouge(world) {
 // 동탄 외관. OSM 건물에는 용도 태그가 없고 높이(h)만 있다. 높이 분포가 확실히 둘로 갈린다:
 // 1,280동이 10m 미만(대부분 3층 기본값 9.6m), 650동이 40m 이상(아파트). 그래서 높이로 나눈다.
 //   - APT_MIN_H 이상: 한국 아파트. 미색 벽, 세대마다 벽기둥, 층마다 발코니 난간 띠와 확장형 통창,
-//     1층 필로티, 꼭대기 브랜드 색 크라운. 밤에는 세대 단위로 불이 켜진다.
+//     1층 화강석 저층부와 공동현관, 꼭대기 브랜드 색 크라운. 밤에는 세대 단위로 불이 켜진다.
 //   - 그 미만: 상가·저층. 타일·벽돌 톤 벽, 가로로 긴 창, 층마다 원색 간판, 1층 상가 유리.
 // 건물마다 벽색과 강조색을 위치에서 결정적으로 뽑아 정점 속성으로 넘긴다(새로고침해도 같다).
 const APT_MIN_H = 20;
@@ -1270,21 +1270,38 @@ function buildBuildings(world) {
           float unitId = floor(fc.x / UNIT), ux = fract(fc.x / UNIT);
           vec2 cellId = vec2(unitId, storey);
           float topY = vH;
-          bool pilotis = vLocalY < S * 1.2;                // 1층 필로티
+          bool podium = vLocalY < S * 1.2;                 // 1층 화강석 저층부
           bool parapet = vLocalY > topY - 1.1;             // 옥상 난간벽
           bool crown = vLocalY > topY - S * 2.2;           // 꼭대기 두 층: 브랜드 색 띠
           bool pier = ux < 0.14;                           // 세대 사이 벽기둥
           vec3 wallC = vWall * (0.985 + 0.03 * hash(floor(fc * 1.5)));   // 도장 얼룩
           col = wallC * (nl + selfLit);
 
-          if (pilotis) {
-            // 필로티: 기둥 사이가 비어 있어 어둡고, 천장 조명이 밤에 켜진다
-            bool column = fract(fc.x / 6.0) < 0.12;
-            if (!column && vLocalY > 0.15) {
-              col = vec3(0.07, 0.07, 0.075) * (nl * 0.5 + 0.3);
-              col += vec3(1.0, 0.86, 0.62) * 0.45 * uNight * smoothstep(S * 0.7, S * 1.15, vLocalY);
-            } else {
-              col = wallC * 0.82 * (nl + selfLit);
+          if (podium) {
+            // 1층은 막힌 화강석 저층부로 그린다. 처음엔 필로티(기둥 사이가 빈 어두운 공간)로
+            // 그렸는데, 벽 지오메트리와 충돌 footprint는 그대로라 차가 들어가려다 보이지 않는
+            // 벽에 부딪힌다(코덱스 리뷰). 그래서 판석 줄눈이 보이는 단단한 벽으로 읽히게 하고,
+            // 개구부는 문 크기의 공동현관만 둔다. 문틀·캐노피가 있어 빈 통로로 오해되지 않는다.
+            vec3 stone = mix(vec3(0.42, 0.41, 0.40), vec3(0.55, 0.53, 0.50), hash(vec2(vRnd, 9.0)));
+            stone *= 0.95 + 0.1 * hash(floor(vec2(fc.x / 1.2, vLocalY / 0.6)) + vRnd * 3.0);
+            float sj = min(fract(fc.x / 1.2), fract(vLocalY / 0.6));
+            stone *= mix(0.72, 1.0, smoothstep(0.0, 0.03, sj));               // 판석 줄눈
+            col = stone * (nl + selfLit);
+            // 공동현관: 30m마다 하나꼴, 폭 2.4m 높이 2.4m 유리문 + 문틀 + 캐노피
+            float bay = floor(fc.x / 30.0), bx = fract(fc.x / 30.0) * 30.0;
+            bool hasDoor = hash(vec2(bay, vRnd * 17.0)) < 0.6;
+            float dc = 15.0;                                                  // 칸 가운데
+            float ddx = abs(bx - dc);
+            if (hasDoor && ddx < 1.45 && vLocalY < 2.75) {
+              if (ddx > 1.2 || vLocalY > 2.5) {
+                col = vec3(0.12, 0.12, 0.13) * (nl + selfLit);               // 짙은 금속 문틀
+              } else {
+                vec3 dayG = vec3(0.16, 0.2, 0.23) * (nl * 0.5 + 0.35);
+                col = mix(dayG, vec3(1.0, 0.9, 0.72) * 1.2, uNight);          // 밤엔 현관 로비 조명
+                if (abs(bx - dc) < 0.03) col *= 0.3;                          // 양여닫이 문 가운데선
+              }
+            } else if (hasDoor && ddx < 2.2 && vLocalY > 2.75 && vLocalY < 3.05) {
+              col = wallC * 1.02 * (nl + selfLit);                           // 현관 캐노피
             }
           } else if (parapet) {
             col = mix(vAcc, wallC, step(0.55, fract((vLocalY - topY + 1.1) / 1.1 * 1.0))) * (nl + selfLit);
@@ -1324,7 +1341,8 @@ function buildBuildings(world) {
           // 타일 줄눈
           float joint = min(fract(fc.x / 0.6), fract(fc.y / 0.3));
           wallC *= mix(0.9, 1.0, smoothstep(0.0, 0.06, joint));
-          wallC *= 1.0 - smoothstep(2.5, 0.0, vLocalY) * 0.12;        // 바닥 쪽 때
+          // 바닥 쪽 때: 바닥에서 12% 어둡고 2.5m에서 0으로. smoothstep은 edge0 < edge1이어야 한다.
+          wallC *= 1.0 - (1.0 - smoothstep(0.0, 2.5, vLocalY)) * 0.12;
           col = wallC * (nl + selfLit);
           if (ground) {
             if (vLocalY < 0.7) col *= 0.6;                            // 하부 걸레받이
