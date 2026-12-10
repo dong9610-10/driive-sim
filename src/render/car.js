@@ -18,6 +18,7 @@ import {groundHeight, surfaceNormal} from '../world/terrain.js';
 //   makeCarFleet(count) -> {group, setAt(i, x, z, rotY, colourIndex), count, palette}
 import * as THREE from 'three';
 import {fleetTypeFor} from '../game/vehicles.js';
+import {mergeStaticMeshes} from './mergeStatic.js';
 
 // ---------------------------------------------------------------------------------------------
 // Geometry helpers
@@ -812,5 +813,12 @@ export function makeCar(tint = 0xc22f1f, {police = false, body = 'car'} = {}) {
   car.userData.tailGlow = tail;
 
   car.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  // 부품 약 90개를 재질별로 합친다(draw call 절감). 바퀴는 피벗이 돌아야 하므로 차체와 따로,
+  // 각 바퀴 안에서만 합친다. 경광등·라이트는 재질·객체를 그대로 공유하므로 동작이 같다.
+  mergeStaticMeshes(car, o => /^wheel(FL|FR|RL|RR)$/.test(o.name));
+  for (const n of ['wheelFL', 'wheelFR', 'wheelRL', 'wheelRR']) {
+    const pivot = car.getObjectByName(n);
+    for (const w of pivot.children) mergeStaticMeshes(w);
+  }
   return car;
 }

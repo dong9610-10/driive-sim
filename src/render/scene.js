@@ -426,6 +426,7 @@ export function createScene(world) {
   let skyTime = 0;
   function update(dt, gameHours) {
     sky.position.copy(camera.position);
+    trees.updateLod(camera.position.x, camera.position.z);
     skyTime += dt;
     skyUniforms.uTime.value = skyTime;
     if (fountainJets) fountainJets.step(dt);   // arc the fountain droplets
@@ -532,6 +533,8 @@ export function createScene(world) {
     }
     lamps.pools.material.uniforms.uNight.value = night;
     bloom.strength = night * 0.85;
+    // 낮에는 강도가 0인데도 UnrealBloomPass가 밉맵 블러를 전부 돌았다. 0이면 패스를 건너뛴다.
+    bloom.enabled = bloom.strength > 0.01;
     if (neon) { neon.signs.material.opacity = 0.25 + night * 0.75; neon.glows.material.opacity = night * 0.4; } // day: zero, dusk ramps in, full halo at night
     renderer.toneMappingExposure = 1.05 + night * 0.25;
 
@@ -1536,9 +1539,40 @@ const CROWN_TINTS = [0x3f6b3a, 0x4a7a41, 0x35603a, 0x567f3e, 0x2f5533, 0x6a8a3c]
  */
 function trunkToughness(scale) { return scale < 1.0 ? 1 : scale < 1.36 ? 2 : 3; }
 
+// 나무 LOD. 동탄은 나무가 약 2만 2천 그루라, 전부 상세 모델(그루당 392삼각형)로 그리고 그림자까지
+//드리우면 나무만 프레임당 870만 삼각형이었다(전체의 약 70%, 렉의 주원인). 카메라에서 TREE_LOD_NEAR
+// 안쪽 타일만 상세 모델 + 그림자, 그 밖은 저폴리 한 덩어리(약 28삼각형, 그림자 없음)로 그린다.
+// 250m는 안개가 15%쯤 낀 거리라 교체가 잘 티 나지 않는다.
+const TREE_LOD_NEAR = 250;
+function treeLowGeometry() {
+  // 수관 하나(디테일 0 이십면체, 20삼각형) + 사각 줄기(8삼각형). 정점색: 수관 흰색(인스턴스 색으로
+  // 물듦), 줄기 갈색. 상세 모델과 같은 원점·크기라 쓰러짐 행렬을 그대로 공유한다.
+  const crown = new THREE.IcosahedronGeometry(2.6, 0);
+  crown.scale(1.15, 0.85, 1.15); crown.translate(0.1, 4.4, 0);
+  const trunk = new THREE.CylinderGeometry(0.2, 0.3, 3.2, 4, 1, true); trunk.translate(0, 1.6, 0);
+  // mergeGeoms는 정점색을 버리므로 위치와 색만 직접 이어 붙인다(노멀은 아래에서 면 단위로 계산).
+  const parts = [[crown, 0xffffff], [trunk, 0x7a6a55]].map(([geo, hex]) => [geo.index ? geo.toNonIndexed() : geo, new THREE.Color(hex)]);
+  const total = parts.reduce((n, [geo]) => n + geo.attributes.position.count, 0);
+  const pos = new Float32Array(total * 3), col = new Float32Array(total * 3);
+  let o = 0;
+  for (const [geo, c] of parts) {
+    const n = geo.attributes.position.count;
+    pos.set(geo.attributes.position.array, o * 3);
+    for (let i = 0; i < n; i++) { col[(o + i) * 3] = c.r; col[(o + i) * 3 + 1] = c.g; col[(o + i) * 3 + 2] = c.b; }
+    o += n;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  return g;
+}
 function buildTrees(trees) {
   const barkG = treeGeometry();
   const crownG = crownGeometry();
+  const lowG = treeLowGeometry();
+  const lowMat = new THREE.MeshLambertMaterial({color: 0xffffff, vertexColors: true});
+  const lod = [];
   const barkMat = new THREE.MeshLambertMaterial({color: 0x554033});
   const crownMat = new THREE.MeshLambertMaterial({color: 0xffffff});   // tinted per instance
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), e = new THREE.Euler();
@@ -1564,6 +1598,8 @@ function buildTrees(trees) {
   for (const bucket of tiles.values()) {
     const bark = new THREE.InstancedMesh(barkG, barkMat, bucket.length);
     const crown = new THREE.InstancedMesh(crownG, crownMat, bucket.length);
+    const low = new THREE.InstancedMesh(lowG, lowMat, bucket.length);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     bucket.forEach((p, i) => {
       // deterministic per-tree variation keyed on position — stable across reloads
       const h = pseudo(p[0] * 0.13 + p[1] * 0.29);
@@ -1573,26 +1609,48 @@ function buildTrees(trees) {
       e.set(0, rotY, 0); q.setFromEuler(e); s.setScalar(sc);
       pos.set(p[0], gy, -p[1]);   // plant the trunk on the terrain
       m.compose(pos, q, s);
-      bark.setMatrixAt(i, m); crown.setMatrixAt(i, m);
+      bark.setMatrixAt(i, m); crown.setMatrixAt(i, m); low.setMatrixAt(i, m);
       c.set(CROWN_TINTS[Math.floor(h * CROWN_TINTS.length) % CROWN_TINTS.length]);
-      crown.setColorAt(i, c);
+      crown.setColorAt(i, c); low.setColorAt(i, c);
+      if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+      if (-p[1] < minZ) minZ = -p[1]; if (-p[1] > maxZ) maxZ = -p[1];
       props.push({
         x: p[0], y: p[1], kind: 'tree',
         r: 0.42 * sc,                       // the trunk the player can see, not a nominal one
         hp: trunkToughness(sc),
-        ref: {topple: [bark, crown], hide: [], glow: null,
+        ref: {topple: [bark, crown, low], hide: [], glow: null,
               i, x: p[0], y: gy, z: -p[1], rotY, scale: sc},
       });
     });
     bark.castShadow = true; crown.castShadow = true;
-    bark.userData.kind = 'Tree'; crown.userData.kind = 'Tree';
+    low.castShadow = false;
+    bark.userData.kind = 'Tree'; crown.userData.kind = 'Tree'; low.userData.kind = 'Tree';
     if (crown.instanceColor) crown.instanceColor.needsUpdate = true;
+    if (low.instanceColor) low.instanceColor.needsUpdate = true;
+    low.computeBoundingSphere();
+    // 처음엔 전부 저폴리. 첫 프레임의 updateLod가 카메라 근처만 상세로 바꾼다.
+    bark.visible = false; crown.visible = false;
+    lod.push({minX, maxX, minZ, maxZ, hi: [bark, crown], low, near: false});
+    group.add(low);
     // The bounding sphere has to span the INSTANCES, not the single tree the geometry describes, or
     // the tile is culled by the wrong volume and trees blink out while still on screen.
     bark.computeBoundingSphere(); crown.computeBoundingSphere();
     group.add(bark, crown);
   }
-  return {group, props};
+  // 카메라(월드 x, z)에서 각 타일 AABB까지의 최단 거리로 상세/저폴리를 고른다. 타일 수백 개를
+  // 도는 단순 루프라 프레임당 비용은 무시할 만하다.
+  const near2 = TREE_LOD_NEAR * TREE_LOD_NEAR;
+  function updateLod(x, z) {
+    for (const t of lod) {
+      const dx = x < t.minX ? t.minX - x : x > t.maxX ? x - t.maxX : 0;
+      const dz = z < t.minZ ? t.minZ - z : z > t.maxZ ? z - t.maxZ : 0;
+      const near = dx * dx + dz * dz < near2;
+      if (near === t.near) continue;
+      t.near = near;
+      t.hi[0].visible = near; t.hi[1].visible = near; t.low.visible = !near;
+    }
+  }
+  return {group, props, updateLod};
 }
 
 // The green wall that closes the world. One extruded ribbon following the map's boundary rectangle,
@@ -2216,11 +2274,23 @@ function buildLamps(lamps) {
   // its head used to occupy.
   const downed = new Set();
 
-  // nearest-N by linear scan once a frame — even augmented (~1-2k lamps) this is trivial.
-  const nearest = (p, n) => lamps
-    .map((lp, i) => [lp, (lp[0] - p.x) ** 2 + (-lp[1] - p.z) ** 2, i])
-    .filter(x => !downed.has(x[2]))
-    .sort((a, b) => a[1] - b[1]).slice(0, n).map(x => x[0]);
+  // nearest-N, 매 프레임 호출된다. 원래는 map → filter → 전체 sort였는데, 동탄은 가로등이 1만 개가
+  // 넘어서 프레임마다 배열 세 개를 새로 만들고 1만 개를 정렬했다(CPU 프로파일의 약 10%). 한 번
+  // 훑으면서 가장 가까운 n개만 삽입 정렬로 유지한다. 할당은 결과 배열 하나뿐이다.
+  const bestD = [], bestI = [];
+  const nearest = (p, n) => {
+    bestD.length = 0; bestI.length = 0;
+    for (let i = 0; i < lamps.length; i++) {
+      const lp = lamps[i];
+      const d = (lp[0] - p.x) ** 2 + (-lp[1] - p.z) ** 2;
+      if (bestD.length === n && d >= bestD[n - 1]) continue;
+      if (downed.has(i)) continue;
+      let k = bestD.length < n ? bestD.length : n - 1;
+      while (k > 0 && bestD[k - 1] > d) { bestD[k] = bestD[k - 1]; bestI[k] = bestI[k - 1]; k--; }
+      bestD[k] = d; bestI[k] = i;
+    }
+    return bestI.map(i => lamps[i]);
+  };
 
   // Physics props, one per drawn lamp. The column TOPPLES (its geometry is based at the pavement, so
   // a rotation about the instance origin swings it into the gutter), while everything that is not the
