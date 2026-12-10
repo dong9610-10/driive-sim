@@ -75,6 +75,12 @@ try {
   if (errs.length) finish(1, `SMOKE FAIL (${PROD ? 'prod' : 'dev'}): ${errs.slice(0, 5).join(' | ')}`);
   else if (!ok) finish(1, `SMOKE FAIL (${PROD ? 'prod' : 'dev'}): window.game never booted within 18s`);
   else {
+    const signalCheck = await rpc(ws, id++, 'Runtime.evaluate', {returnByValue: true, expression: `(() => {
+      const state = window.game.signals;
+      const expected = state.list.reduce((count, j) => count + j.approaches.filter(a => a.inbound).length, 0);
+      return expected === 0 || (window.__props?.signalDropped === 0 && window.__props?.signalHeads === expected);
+    })()`});
+    if (signalCheck?.result?.value !== true) finish(1, 'SMOKE FAIL: one or more inbound approaches have no displayed signal');
     // "Runs but shows nothing": the game can boot with no exception and still render a black frame
     // — e.g. the chase camera trapped inside a building (backfaces cull to nothing). Smoke proves
     // it RUNS; this proves it RENDERS. Let a few frames draw, then sample the canvas's mean
