@@ -88,7 +88,8 @@ for (const el of raw.elements) {
     const c = centroid(pts);
     out.squares.push({ c, r: radiusOf(pts, c), pts });
   } else if (t.highway) {
-    out.roads.push({ pts, kind: t.highway, name: t.name ?? null, oneway: t.oneway === "yes" });
+    out.roads.push({ pts, kind: t.highway, name: t.name ?? null, oneway: t.oneway === "yes",
+      bridge: t.bridge ?? null, tunnel: t.tunnel ?? null, layer: t.layer ?? null });
   } else if (t.building) {
     // levels -> meters; OSM height wins where present. Default 3 levels: Luxembourg is low-rise.
     const h = t.height ? parseFloat(t.height) : (parseInt(t["building:levels"] ?? "3", 10) || 3) * 3.2;

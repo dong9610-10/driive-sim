@@ -10,7 +10,8 @@ test('Dongtan terrain covers the road network and keeps major-road grades drivea
   const world = buildWorld(city);
   setHeightfield(field);
   const b = world.bounds;
-  assert.ok(field.minX <= b.minX && field.maxX >= b.maxX && field.minY <= b.minY && field.maxY >= b.maxY);
+  assert.ok(field.minX <= b.minX - 1000 && field.maxX >= b.maxX + 1000 &&
+    field.minY <= b.minY - 1000 && field.maxY >= b.maxY + 1000);
   assert.ok(Math.abs(groundHeight(0, 0)) < 0.02);
   assert.ok(Math.max(...field.heights) - Math.min(...field.heights) > 50);
   for (const edge of world.edges) {
@@ -22,4 +23,14 @@ test('Dongtan terrain covers the road network and keeps major-road grades drivea
       assert.ok(grade < 0.16, `${edge.name ?? edge.id}: grade ${grade}`);
     }
   }
+});
+
+test('road grade-separation tags survive world building without inventing a deck', () => {
+  const city = {roads: [{kind: 'secondary', pts: [[0, 0], [100, 0]],
+    bridge: 'yes', tunnel: 'no', layer: '1'}], buildings: [], trees: [], lamps: [], water: [], green: []};
+  const edge = buildWorld(city).edges[0];
+  assert.equal(edge.osmBridge, 'yes');
+  assert.equal(edge.osmTunnel, 'no');
+  assert.equal(edge.osmLayer, '1');
+  assert.equal(edge.bridge, undefined);
 });

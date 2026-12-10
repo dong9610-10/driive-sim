@@ -38,7 +38,7 @@ One table, in `model.js`, exported as `ROAD_KINDS`. Widths are the full carriage
 `buildWorld(city)` returns:
 
 - `bounds` — `{minX, minY, maxX, maxY}` over every feature, so both sides agree where the world ends.
-- `edges` — one per drivable road: `{id, a, b, pts, kind, width, oneway, pedestrianZone, length}`. `a` and `b` are node ids; `pts` is the polyline in metres.
+- `edges` — one per drivable road: `{id, a, b, pts, kind, width, oneway, pedestrianZone, length, osmBridge, osmTunnel, osmLayer}`. `a` and `b` are node ids; `pts` is the polyline in metres. The `osm*` fields preserve source tags where available, otherwise `null`; they do not themselves supply a deck height or guarantee a grade-separated graph.
 - `nodes` — `{id, x, y, edges}`, welded from shared endpoints. Two road ends within `WELD` (0.5 m) are the same junction.
 - `buildings` — `{id, pts, h, aabb}` where `aabb` is `{minX, minY, maxX, maxY}`.
 - `grid` — a uniform spatial hash over building AABBs, cell `GRID` (32 m), with `grid.near(x, y, r)` returning candidate buildings. 6,196 buildings cannot be tested per frame; the broad phase is not optional.
@@ -67,6 +67,8 @@ The renderer exports `createScene(world)` from `src/render/scene.js`, returning 
 `gameHours` is 0..24 and is **simulation state**: the simulation ticks it, pauses it, and passes it in; the renderer turns it into sky, lamps and lit windows. The clock is something the game decides and the renderer depicts, not the other way round. `window.__forceHours` overrides it for a screenshot, and is honoured only in the loop's un-paused branch — every capture tool in `tools/` sets both that and `setHours`, because either alone leaves the clock where it started.
 
 `follow(target)` takes the player's car object once, so the renderer can anchor fog, light culling and the shadow frustum on it. It never moves the camera.
+
+`world.signalState` exposes the simulation's signal display data. `list` is stable for the life of the world: each entry is `{id, x, y, approaches}`, with map coordinates in metres. An approach is `{nodeId, edgeId, group, inbound}`: `nodeId` identifies the road-graph endpoint at that physical approach, `group` is 0 or 1, and `inbound` is true when traffic may travel on that edge toward that node. Nodes belonging to one divided-road intersection share one list entry and phase; edges wholly inside that intersection are not approaches. `lights` is a `Uint8Array` indexed as `2 * listIndex + group`, with 0 red, 1 amber, and 2 green. The simulation calls `tick(clock)` once per running frame before the renderer reads `lights`; clock is the same elapsed simulation time used by traffic. The renderer reads these values and must not decide phases. Inferred intersections remain disabled unless `createSignals(world, {extra: true})` is explicitly requested.
 
 `makeCar(tint)` returns a `THREE.Object3D` that the simulation positions each frame by setting `position` and `rotation.y`. Its `userData.headlight` is **read-only** to the simulation: the renderer drives headlight intensity from sun elevation, and a second writer simply fights it frame by frame.
 

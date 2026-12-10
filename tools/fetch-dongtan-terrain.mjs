@@ -8,7 +8,7 @@ import {buildWorld} from '../src/world/model.js';
 const city = JSON.parse(readFileSync('public/data/city.json', 'utf8'));
 const [lat0, lon0] = city.meta.origin;
 const bounds = buildWorld(city).bounds;
-const margin = 100, spacing = 80;
+const margin = 1000, spacing = 80;
 const minX = bounds.minX - margin, maxX = bounds.maxX + margin;
 const minY = bounds.minY - margin, maxY = bounds.maxY + margin;
 const nx = Math.ceil((maxX - minX) / spacing) + 1;
@@ -53,9 +53,11 @@ for (let j = 0; j < ny; j++) {
 // field before driving on it; raw samples produced implausible 30%+ grades on major roads.
 for (let pass = 0; pass < 12; pass++) {
   const next = heights.slice();
-  for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const k = j * nx + i;
-    next[k] = heights[k] * 0.5 + (heights[k - 1] + heights[k + 1] + heights[k - nx] + heights[k + nx]) * 0.125;
+    const left = i ? k - 1 : k, right = i < nx - 1 ? k + 1 : k;
+    const down = j ? k - nx : k, up = j < ny - 1 ? k + nx : k;
+    next[k] = heights[k] * 0.5 + (heights[left] + heights[right] + heights[down] + heights[up]) * 0.125;
   }
   heights = next;
 }

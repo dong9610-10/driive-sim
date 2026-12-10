@@ -374,6 +374,11 @@ export function buildWorld(city, findel = null) {
       // and the game went on painting — and colliding with — the full twelve metres.
       width: road.width ?? spec.width,
       oneway: !!road.oneway,
+      // Preserve raw OSM grade-separation tags. `bridge` itself is reserved for the renderer's
+      // derived deck geometry; a tag alone does not tell us the bridge deck height.
+      osmBridge: road.bridge ?? null,
+      osmTunnel: road.tunnel ?? null,
+      osmLayer: road.layer ?? null,
       pedestrianZone: spec.pedestrianZone,
       length: polylineLength(pts),
     }
