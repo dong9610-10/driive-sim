@@ -42,17 +42,7 @@ export function createHud() {
   }, speedBox)
   speedUnit.textContent = 'KM/H'
 
-  // --- wanted level, top right, out of the sentence and big enough to read peripherally.
-  const stars = el('div', {
-    position: 'fixed', right: '24px', top: '20px', display: 'flex', gap: '4px',
-    fontSize: '30px', lineHeight: '1', textShadow: SHADOW,
-  }, root)
-  const starEls = []
-  for (let i = 0; i < 5; i++) {
-    const s = el('div', {color: 'rgba(255,255,255,.22)', transition: 'color .18s, transform .18s'}, stars)
-    s.textContent = '★'
-    starEls.push(s)
-  }
+  // 수배 별(우상단)은 없앴다: 경찰이 없는 드라이브 게임이다.
 
   // --- clock, top left. Quiet: it matters for atmosphere, not for driving.
   const clock = el('div', {
@@ -60,26 +50,7 @@ export function createHud() {
     opacity: '.8', textShadow: SHADOW, fontVariantNumeric: 'tabular-nums',
   }, root)
 
-  // --- the bust meter, top centre. It DRAINS: full when they first get alongside you, empty when
-  // they have you. A bar that fills reads as progress you are making; a bar that empties reads as
-  // time you are losing, which is the correct feeling for the thing about to end your run.
-  const bustBox = el('div', {
-    position: 'fixed', left: '50%', top: '22px', transform: 'translateX(-50%)',
-    width: '340px', opacity: '0', transition: 'opacity .2s', textAlign: 'center',
-  }, root)
-  const bustLabel = el('div', {
-    fontSize: '12px', fontWeight: '700', letterSpacing: '2.5px', marginBottom: '6px',
-    textShadow: SHADOW,
-  }, bustBox)
-  bustLabel.textContent = 'BEING CAUGHT'
-  const bustWrap = el('div', {
-    width: '100%', height: '9px', background: 'rgba(0,0,0,.55)', borderRadius: '5px',
-    overflow: 'hidden', boxShadow: '0 1px 6px rgba(0,0,0,.6)',
-  }, bustBox)
-  const bustFill = el('div', {
-    height: '100%', width: '100%', background: '#ffc21f', borderRadius: '5px',
-    transition: 'width .1s linear, background .2s',
-  }, bustWrap)
+  // 체포 게이지(BEING CAUGHT)도 경찰과 함께 없앴다.
 
   // --- alerts, centred low: transient, so it belongs where the eye lands when something happens.
   // Anchored to the TOP, under the bust bar. It used to sit low and centre, directly over the road
@@ -183,15 +154,7 @@ export function createHud() {
   return {
     root,
     toggleFps,
-    update({gameHours, kmh, stars: level, message, objective: objLine = '', fps, drifting, paused, streetName, bustProgress = 0, draws = 0, tris = 0, peds = 0, cars = 0, x = 0, y = 0, heading = 0}) {
-      // bustProgress is 0..1 of the way to being caught, so the bar shows what is LEFT.
-      const remaining = Math.max(0, 1 - bustProgress)
-      bustBox.style.opacity = bustProgress > 0.02 ? '1' : '0'
-      // The alert drops below the bar when the bar is up, so the two never sit on each other.
-      alert.style.top = bustProgress > 0.02 ? '84px' : '56px'
-      bustFill.style.width = `${remaining * 100}%`
-      bustFill.style.background = remaining < 0.35 ? '#ff3322' : (remaining < 0.7 ? '#ff8c1a' : '#ffc21f')
-      bustLabel.style.color = remaining < 0.35 ? '#ff6655' : '#fff'
+    update({gameHours, kmh, message = '', objective: objLine = '', fps, drifting, paused, streetName, draws = 0, tris = 0, peds = 0, cars = 0, x = 0, y = 0, heading = 0}) {
       // Only redraw on change: writing the same string sixty times a second restarts the fade.
       if (streetName !== shownStreet) {
         shownStreet = streetName
@@ -200,12 +163,6 @@ export function createHud() {
       }
       speedValue.textContent = String(kmh)
       speedValue.style.color = drifting ? '#ffcf5a' : '#fff'
-
-      for (let i = 0; i < 5; i++) {
-        const lit = i < level
-        starEls[i].style.color = lit ? '#ffc21f' : 'rgba(255,255,255,.22)'
-        starEls[i].style.transform = lit ? 'scale(1)' : 'scale(.82)'
-      }
 
       const hh = String(Math.floor(gameHours)).padStart(2, '0')
       const mm = String(Math.floor((gameHours % 1) * 60)).padStart(2, '0')

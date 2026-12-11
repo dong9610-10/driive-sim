@@ -29,7 +29,6 @@ import {toggleFullscreen, fullscreenAvailable} from './game/fullscreen.js'
 import {createAudio} from './game/audio.js'
 import {createHud} from './game/hud.js'
 import {createPedestrians} from './game/pedestrians.js'
-import {createPolice} from './game/police.js'
 import {createTraffic} from './game/traffic.js'
 import {createSignals} from './game/signals.js'
 import {createVehicleBodies} from './game/vehicle-bodies.js'
@@ -109,7 +108,14 @@ follow(carMesh)
 
 boot('filling the streets with traffic and people…')
 const crowd = createPedestrians(world, scene, signals)
-const police = createPolice(world, scene, makeCar, signals)
+// 경찰은 껐다: 반송동을 편하게 드라이브하는 게임이다. src/game/police.js는 지우지 않고 부르지만 않는다.
+// 다른 모듈이 경찰 객체에서 읽는 모양(cops 목록, state)만 맞춘 빈 객체다. 사이렌(audio)과 미니맵·지도의
+// 경찰 표시는 police 대신 null을 넘겨서 끈다.
+const police = {
+  state: {stars: 0, heat: 0, message: '', cornered: 0, busted: false, knocked: 0},
+  cops: [],
+  update() {}, resolveContacts() {}, knock() {},
+}
 const traffic = createTraffic(world, scene, signals)
 const vehicleBodies = createVehicleBodies(car, traffic, police)
 const carVisual = createCarVisual(carMesh)
@@ -198,8 +204,6 @@ const hud = createHud()
 // one per frame is how a smooth game acquires a stutter nobody can find.
 const scratch = []
 
-// Stand-in handed to the police while the crowd is toggled off, so nothing can be run over.
-const EMPTY_CROWD = {peds: []}
 let crowdsOn = true
 let lastSpeed = 0           // previous frame's speed, so an impact can be measured as speed lost
 let clock = 0               // seconds since load; drives the signal phases
@@ -213,23 +217,6 @@ function frame(now) {
   // teleport the car through the city.
   const dt = simulationDelta(now, last)
   last = now
-
-  // Busted: the police have you. Same reset as a respawn, so the run simply ends and restarts.
-  //
-  // The flag is CONSUMED here, at the top of the frame, and anything downstream that wants to know
-  // has to be told by this block rather than by reading the flag. The delivery read
-  // `police.state.busted` directly at first and could never see it: cleared at line one, read at
-  // line ninety, false every time. Found by testing the failure path, which the happy path cannot
-  // reach — the delivery completed perfectly and would never have failed on an arrest.
-  let bustedThisFrame = false
-  if (police.state.busted) {
-    bustedThisFrame = true
-    police.state.busted = false
-    const s = spawnPoint()
-    car.x = s.x; car.y = s.y; car.heading = s.heading; car.elevation = undefined; car.airborne = false; car.verticalVelocity = 0
-    car.vx = 0; car.vy = 0; car.speed = 0; car.steer = 0
-    resetChase(chase)
-  }
 
   if (input.takeRespawn()) {
     recoverCar(car, carVisual)
@@ -306,8 +293,8 @@ function frame(now) {
     // off their simulation does not run at all, and the police are handed an empty crowd and no
     // traffic, so nothing can be hit, yielded to, or charged as a crime.
     // The delivery, before the crowd so its marker is this frame's. Stepped with whether the
-    // police have just taken the player, which is the only outside thing that can fail a job.
-    delivery.update(dt, car, bustedThisFrame)
+    // 경찰이 없으니 체포로 실패하는 일은 없다(세 번째 인자 busted는 늘 false).
+    delivery.update(dt, car, false)
     setBeacon(delivery.marker())
 
     if (crowdsOn) crowd.update(dt, car, clock, chase.ready ? chase : null, vehicleBodies.update(crowdsOn))
@@ -316,14 +303,11 @@ function frame(now) {
     // The crowd is passed in so traffic can knock people over. It updates BEFORE this call, so
     // the bucket grid traffic reads holds this frame's positions.
     if (crowdsOn) traffic.update(dt, car, clock, chase.ready ? chase : null, crowd)
-    police.update(dt, car, crowdsOn ? crowd : EMPTY_CROWD, clock,
-                  crowdsOn ? traffic : null, scene.userData.night ?? 0)
-    police.resolveContacts(car, crowdsOn ? traffic : null)
     if (crowdsOn) {
       traffic.collideWith(car)
       crowd.resolveContacts(vehicleBodies.update(crowdsOn))
     }
-    audio.update(dt, car, police, held.horn, crowdsOn ? traffic.hornLevel : 0)
+    audio.update(dt, car, null, held.horn, crowdsOn ? traffic.hornLevel : 0)
   }
   // Frozen: the simulation stops being ticked, so the audio must be told, or the engine hangs on
   // whatever note it was holding when the world stopped. Same for the map — a siren wailing over a
@@ -342,8 +326,8 @@ function frame(now) {
 
   if (CAM_MODES[camMode] === 'bird') updateBird(bird, car, camera, dt)
   else updateChase(chase, car, camera, dt, world)
-  bigmap.update(car, police, crowdsOn ? traffic : null)
-  minimap.update(dt, car, police, crowdsOn ? traffic : null, delivery.marker())
+  bigmap.update(car, null, crowdsOn ? traffic : null)
+  minimap.update(dt, car, null, crowdsOn ? traffic : null, delivery.marker())
   update(dt, gameHours)
   renderer.render(scene, camera)
 
@@ -359,11 +343,8 @@ function frame(now) {
   hud.update({
     gameHours,
     kmh: Math.round(Math.abs(car.speed) * 3.6),
-    stars: police.state.stars,
-    message: police.state.message,
     fps,
     drifting: Math.abs(car.lateral) > 3.5,
-    bustProgress: police.state.cornered / 8,
     draws: renderer.info.render.calls,
     tris: renderer.info.render.triangles,
     peds: crowdsOn ? crowd.peds.length : 0,
@@ -391,4 +372,4 @@ requestAnimationFrame(frame)
 
 // Handy while tuning, and harmless in the build: the console can reach the car.
 window.game = {THREE, scene, camera, renderer, picker, updates, touch: () => touchUI, wantsTouch, setTouchLayout: (v) => touchActs.layout(v), car, world, bird,
-  camMode: () => CAM_MODES[camMode], setCamMode: (m) => { const i = CAM_MODES.indexOf(m); if (i < 0) return false; camMode = i; if (m !== 'bird') { restoreUp(camera); resetChase(chase) } else bird.ready = false; return true }, input, chase, crowd, police, traffic, audio, signals, minimap, carVisual, delivery, setHours: h => { gameHours = h }}
+  camMode: () => CAM_MODES[camMode], setCamMode: (m) => { const i = CAM_MODES.indexOf(m); if (i < 0) return false; camMode = i; if (m !== 'bird') { restoreUp(camera); resetChase(chase) } else bird.ready = false; return true }, input, chase, crowd, traffic, audio, signals, minimap, carVisual, delivery, setHours: h => { gameHours = h }}

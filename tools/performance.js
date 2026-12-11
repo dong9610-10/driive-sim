@@ -1,9 +1,8 @@
 // Browser expression for tools/probe.mjs. Measures real animation-frame intervals, including
 // GPU back-pressure; simulation dt is clamped and must never be used to calculate FPS.
-// npm run performance (start npm run dev first). The uncapped case recreates the old lights.
+// npm run performance (start npm run dev first). 경찰은 꺼서 순찰차 불빛 비교(A/B)는 없앴다.
 (async () => {
-  const {renderer, police, car, input} = window.game
-  const originalUpdate = police.update
+  const {renderer, car, input} = window.game
   const originalHours = window.__forceHours
   const originalMode = game.camMode()
   const samples = []
@@ -36,8 +35,7 @@
       name, fps: round(fps), p95Ms: round(intervals[Math.floor(intervals.length * 0.95)]),
       frames: intervals.length, elapsedMs: round(elapsed),
       draws: renderer.info.render.calls, triangles: renderer.info.render.triangles,
-      litPatrols: police.cops.filter(cop => cop.headlight.visible).length,
-      patrols: police.cops.length, speedKmh: round(Math.abs(car.speed) * 3.6),
+      speedKmh: round(Math.abs(car.speed) * 3.6),
       peakKmh: round(peakKmh), distanceMetres: round(distance),
       pass: fps >= minimum,
     }
@@ -48,20 +46,7 @@
   try {
     window.__forceHours = 20.4
     game.setCamMode('chase')
-    await sample('night, bounded lights')
-
-    // A/B/A in the same browser and city. Change only light visibility, leaving the
-    // simulation and renderer identical. Original lighting is evidence, not a pass gate.
-    police.update = function (...args) {
-      originalUpdate.apply(this, args)
-      for (const cop of police.cops) {
-        cop.headlight.visible = true
-        cop.tail.visible = true
-      }
-    }
-    await sample('night, original unbounded lights', 0)
-    police.update = originalUpdate
-    await sample('night, bounded lights repeat')
+    await sample('night')
 
     window.__forceHours = 12
     await sample('day')
@@ -92,9 +77,8 @@
     car.heading = Math.atan2(dy, dx)
     car.vx = car.vy = car.speed = car.steer = 0
     game.chase.ready = false
-    police.state.heat = 150
     input.touch.throttle = 1
-    await sample('driving with wanted level')
+    await sample('driving')
     if (samples.at(-1).distanceMetres < 30) throw new Error('Driving benchmark stalled before covering 30 metres')
     input.touch.throttle = 0
 
@@ -104,7 +88,6 @@
       pass: samples.every(sample => sample.pass), samples,
     }
   } finally {
-    police.update = originalUpdate
     input.touch.throttle = 0
     window.__forceHours = originalHours
     game.setCamMode(originalMode)

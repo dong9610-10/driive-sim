@@ -2,7 +2,8 @@
 (async () => {
   const {boxContact, personContact} = await import('/src/game/vehicles.js')
   const {createVehicleBodies} = await import('/src/game/vehicle-bodies.js')
-  const collect = createVehicleBodies(game.car, game.traffic, game.police)
+  // 경찰은 꺼졌다: 순찰차 없이 검사한다.
+  const collect = createVehicleBodies(game.car, game.traffic, {cops: []})
   await new Promise(resolve => setTimeout(resolve, 4000))
   let worstVehicles = 0, worstPeople = 0, maxDepth = 0, frames = 0, start, last, total = 0
   await new Promise(done => {
@@ -34,9 +35,7 @@
     }
     requestAnimationFrame(frame)
   })
-  const parkedMeshesMatch = game.police.cops.every(cop =>
-    Math.hypot(cop.mesh.position.x - cop.car.x, cop.mesh.position.z + cop.car.y) < 0.001)
-  const result = {fps: (frames - 1) * 1000 / total, worstVehicles, worstPeople, maxDepth, parkedMeshesMatch}
-  if (worstVehicles || worstPeople || !parkedMeshesMatch) throw new Error(JSON.stringify(result))
+  const result = {fps: (frames - 1) * 1000 / total, worstVehicles, worstPeople, maxDepth}
+  if (worstVehicles || worstPeople) throw new Error(JSON.stringify(result))
   return result
 })()
