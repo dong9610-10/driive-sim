@@ -12,6 +12,7 @@ import {buildWater, waterPatchRegions} from './water.js';
 import {setRefineRegions} from './terrain-mesh.js';
 import {buildBridges} from './bridges.js';
 import {groundGeometry, drapeGeometry} from './terrain-mesh.js';
+import {buildOutskirts, shadeOutskirtsGround, forestEdgeTrees} from './outskirts.js';
 import {makeCar, makeCarFleet} from './car.js';
 import {buildDecorations, buildSignals, buildCathedral} from './decor.js';
 import {propSpot, shoveClear, inFootprint, PROP_CLEAR} from './clearance.js';
@@ -178,6 +179,8 @@ export function createScene(world) {
   const ground = new THREE.Mesh(groundGeometry(), new THREE.MeshLambertMaterial({color: 0x49505b}));
   ground.name = 'terrain';
   ground.receiveShadow = true;
+  // 반송동 경계 밖은 숲 바닥과 논밭으로 칠한다(src/render/outskirts.js).
+  if (world.boundary) shadeOutskirtsGround(ground.material, world.boundary);
   scene.add(ground);
 
   // World axes: model is XY with +Y north; Three ground is XZ. Mapping used EVERYWHERE:
@@ -299,7 +302,8 @@ export function createScene(world) {
   // The 2,467 mapped trees are sparse (~366/km²); a leafy city reads far denser. Augment with street
   // trees along frontages and fill trees inside parks — never on a carriageway, a building, in the
   // river or on top of something that is already there.
-  const treeSet = cityTrees.concat(augmentTrees(world, onRoad, siting), deadEndHorseshoes(world, siting));
+  const treeSet = cityTrees.concat(augmentTrees(world, onRoad, siting), deadEndHorseshoes(world, siting),
+    forestEdgeTrees(world.boundary));   // 반송동 경계 숲 가장자리 나무(없으면 빈 배열)
   console.info(`tree siting: ${siting.counts.water} rejected in water or on a bank, ` +
                `${siting.counts.park} in a park's own keep-clear discs, ${siting.counts.decor} on a ` +
                `cafe/fountain/monument/postbox, ${siting.counts.furniture} on street furniture ` +
@@ -312,7 +316,9 @@ export function createScene(world) {
   // bounds. Cheaper and cleaner than a forest of instances, and it says "edge of the map" as a
   // place rather than a rule. Padawan's world.forest remains the collision wall; this is the face
   // the player sees. ---------------------------------------------------------------------------
-  scene.add(buildGreenWall(world.bounds));
+  // 반송동 경계가 있으면 경계를 따라가는 숲 띠와 바깥 언덕 숲(src/render/outskirts.js)으로 바꾼다.
+  const outskirts = world.boundary ? buildOutskirts(world) : null;
+  scene.add(outskirts ?? buildGreenWall(world.bounds));
   // --- parks: flowerbeds, path networks, allées, topiary, planters, benches inside the big park
   // polygons — the lush interior layer over the plain grass. Built above, with the furniture. -----
   scene.add(parksGroup);

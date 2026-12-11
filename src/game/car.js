@@ -206,6 +206,25 @@ function resolveObstacles(car, world, scratch) {
  * can say why the car is fighting the wheel instead of letting it feel like a bug.
  */
 function resolveBounds(car, world, dt) {
+  // 반송동 경계가 있으면 그 폴리곤 기준(model.js BOUNDARY 표). 직사각형 bounds는 경계가 없을 때만 쓴다.
+  const zone = world.boundary
+  if (zone) {
+    const d = zone.sdf(car.x, car.y, zone.forestFrom + 60)
+    if (d <= zone.notice) return false
+    if (d > zone.push) {
+      // 가장 가까운 경계점 쪽(안쪽)으로 민다. 멀어질수록 세게.
+      const [nx, ny] = zone.nearest()
+      const len = Math.hypot(nx - car.x, ny - car.y) || 1
+      const ux = (nx - car.x) / len, uy = (ny - car.y) / len
+      const k = Math.min(3, (d - zone.push) / 10)
+      car.vx += ux * EDGE_PUSH * k * dt; car.vy += uy * EDGE_PUSH * k * dt
+      car.vx *= 0.975; car.vy *= 0.975
+      // 숲 충돌 띠 바로 앞이 마지막 선이다. 숲 사이로 비집고 나가도 여기서 되돌린다.
+      const hard = zone.forestFrom + zone.forestDepth + 4
+      if (d > hard) { car.x += ux * (d - hard); car.y += uy * (d - hard) }
+    }
+    return true      // 안내 문구: "반송동 밖이에요 — 돌아가세요"
+  }
   const b = world.bounds
   if (!b) return false
   // The treeline, a little inside it so the car is already slowing as the first trunks pass.

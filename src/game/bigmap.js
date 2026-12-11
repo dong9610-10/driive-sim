@@ -80,7 +80,19 @@ export function createBigMap(world) {
     const [bx0, by0] = toScreen(bounds.minX, bounds.maxY)
     const [bx1, by1] = toScreen(bounds.maxX, bounds.minY)
     sctx.fillStyle = '#141a25'
-    sctx.fillRect(bx0, by0, bx1 - bx0, by1 - by0)
+    const zone = world.boundary
+    if (zone?.forestRing?.length) {
+      // 반송동: 숲 선 안쪽만 밝은 바탕, 그 바깥은 숲색 띠.
+      sctx.fillStyle = 'rgba(28,58,32,0.9)'
+      sctx.fillRect(bx0, by0, bx1 - bx0, by1 - by0)
+      sctx.fillStyle = '#141a25'
+      sctx.beginPath()
+      zone.forestRing.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? sctx.lineTo(sx, sy) : sctx.moveTo(sx, sy) })
+      sctx.closePath()
+      sctx.fill()
+    } else {
+      sctx.fillRect(bx0, by0, bx1 - bx0, by1 - by0)
+    }
 
     // parks
     sctx.fillStyle = 'rgba(46,96,54,.85)'
@@ -116,7 +128,22 @@ export function createBigMap(world) {
     // the edge of the drivable world
     sctx.strokeStyle = 'rgba(96,150,96,.7)'
     sctx.lineWidth = 2
-    sctx.strokeRect(bx0, by0, bx1 - bx0, by1 - by0)
+    if (zone?.forestRing?.length) {
+      sctx.beginPath()
+      zone.forestRing.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? sctx.lineTo(sx, sy) : sctx.moveTo(sx, sy) })
+      sctx.closePath()
+      sctx.stroke()
+      // 반송동 법정동 경계: 점선
+      sctx.setLineDash([6, 5])
+      sctx.strokeStyle = 'rgba(255,214,120,.6)'
+      sctx.lineWidth = 1.5
+      sctx.beginPath()
+      zone.ring.forEach(([x, y], i) => { const [sx, sy] = toScreen(x, y); i ? sctx.lineTo(sx, sy) : sctx.moveTo(sx, sy) })
+      sctx.stroke()
+      sctx.setLineDash([])
+    } else {
+      sctx.strokeRect(bx0, by0, bx1 - bx0, by1 - by0)
+    }
 
     // Findel, east of the city: aprons and terminals as pale blocks, the runway as the broad bar it
     // is, and a label — an airport you cannot find on the map is an airport you never drive to.
@@ -148,10 +175,10 @@ export function createBigMap(world) {
     // title + how to get out, top-left
     sctx.fillStyle = 'rgba(255,255,255,.92)'
     sctx.font = '600 15px system-ui, -apple-system, sans-serif'
-    sctx.fillText('DONGTAN', PAD, PAD - 16)
+    sctx.fillText(world.boundary ? '동탄 반송동' : 'DONGTAN', PAD, PAD - 16)
     sctx.fillStyle = 'rgba(255,255,255,.55)'
     sctx.font = '13px system-ui, -apple-system, sans-serif'
-    sctx.fillText('M or Esc to close', PAD, PAD + 2)
+    sctx.fillText('M 또는 Esc로 닫기', PAD, PAD + 2)
 
     // north arrow, top-right
     const nx = W - PAD, ny = PAD + 6

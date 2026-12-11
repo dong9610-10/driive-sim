@@ -5,6 +5,8 @@
 // INTERFACES.md; change the table below and you change what the car can drive on AND what gets
 // paved, which is the whole reason it lives in one file.
 
+import {makeBoundary, sdfRaster, contour} from './boundary.js'
+
 /** Full carriageway width in metres, centred on the OSM polyline. */
 export const ROAD_KINDS = {
   primary: {width: 12.0, drivable: true, pedestrianZone: false},
@@ -335,6 +337,46 @@ function buildForest(bounds) {
   return trees
 }
 
+// --- 반송동 경계 ------------------------------------------------------------------------------
+// city.boundary(tools/fetch-city.mjs)가 있으면 직사각형 숲 고리 대신 경계 폴리곤을 따라 숲을 심는다.
+// 거리는 모두 경계선 밖으로 잰 m다(src/world/boundary.js의 부호 거리).
+//   0          반송동 경계
+//   20         "반송동 밖이에요" 안내 시작(car.js)
+//   40         차를 안쪽으로 부드럽게 민다(car.js)
+//   65         도로가 끝난다(fetch-city.mjs CLIP)
+//   72 ~ 81    충돌 숲 띠: 차보다 좁은 간격이라 지나갈 수 없다. 렌더러가 같은 선에 숲을 그린다.
+export const BOUNDARY = {notice: 20, push: 40, forestFrom: 72, forestDepth: 9}
+const BOUNDARY_RASTER_CELL = 8, BOUNDARY_RASTER_LIMIT = 120
+
+function buildBoundary(city) {
+  if (!city.boundary?.ring?.length) return null
+  const b = makeBoundary(city.boundary.ring)
+  const pad = BOUNDARY.forestFrom + BOUNDARY.forestDepth + 40
+  const raster = sdfRaster(b, {minX: b.minX - pad, minY: b.minY - pad, maxX: b.maxX + pad, maxY: b.maxY + pad},
+    BOUNDARY_RASTER_CELL, BOUNDARY_RASTER_LIMIT)
+  // forestRing: 숲 띠 안쪽 가장자리 선. 렌더러(숲)와 미니맵·지도(바깥 칠하기)가 같이 쓴다.
+  const forestRing = contour(raster, BOUNDARY.forestFrom)
+  return {...b, name: city.boundary.name, clip: city.boundary.clip ?? 65, raster, forestRing, ...BOUNDARY}
+}
+
+function buildBoundaryForest(boundary) {
+  const rand = forestRand(0x5c0de)
+  const {raster, forestFrom, forestDepth} = boundary
+  const trees = []
+  const x0 = raster.minX, y0 = raster.minY
+  const x1 = x0 + (raster.nx - 1) * raster.cell, y1 = y0 + (raster.ny - 1) * raster.cell
+  for (let x = x0; x <= x1; x += FOREST_SPACING) {
+    for (let y = y0; y <= y1; y += FOREST_SPACING) {
+      const d = raster.sample(x, y)
+      if (d < forestFrom - 3 || d > forestFrom + forestDepth + 3) continue
+      const px = x + (rand() - 0.5) * 2 * FOREST_JITTER, py = y + (rand() - 0.5) * 2 * FOREST_JITTER
+      const e = boundary.sdf(px, py, 200)
+      if (e >= forestFrom && e <= forestFrom + forestDepth) trees.push([px, py])
+    }
+  }
+  return trees
+}
+
 const weldKey = (x, y) => `${Math.round(x / WELD)}:${Math.round(y / WELD)}`
 
 export function buildWorld(city, findel = null) {
@@ -487,8 +529,14 @@ export function buildWorld(city, findel = null) {
     maxX += 140; minY -= 140; maxY += 140
   }
 
+  // 경계가 있으면 월드 범위는 경계 숲 바깥까지다(미니맵·지도·지형이 숲까지 보여 주게).
+  const boundary = buildBoundary(city)
+  if (boundary) {
+    const pad = BOUNDARY.forestFrom + BOUNDARY.forestDepth + 10
+    stretch({minX: boundary.minX - pad, minY: boundary.minY - pad, maxX: boundary.maxX + pad, maxY: boundary.maxY + pad})
+  }
   const bounds = {minX, minY, maxX, maxY}
-  const forest = buildForest(bounds)
+  const forest = boundary ? buildBoundaryForest(boundary) : buildForest(bounds)
 
   // The boundary wood is the one point-obstacle set this file still owns outright: it is derived
   // here, from the bounds, and the renderer draws a hedge wall on the same line rather than these
@@ -499,6 +547,11 @@ export function buildWorld(city, findel = null) {
 
   return {
     bounds,
+    /**
+     * 반송동 경계(없으면 null). {ring, inside(x, y), distance(x, y, limit), sdf(x, y, limit), nearest(),
+     * raster, forestRing, notice, push, forestFrom, forestDepth, clip}. 거리는 경계선 밖으로 잰 m(안은 음수).
+     */
+    boundary,
     /**
      * Register footprints that were invented by the renderer — the synthetic townhouses — so the
      * physics collides with them too. Without this they are scenery you drive straight through,

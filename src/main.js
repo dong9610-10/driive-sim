@@ -368,7 +368,7 @@ function frame(now) {
     tris: renderer.info.render.triangles,
     peds: crowdsOn ? crowd.peds.length : 0,
     cars: crowdsOn ? traffic.cars.length : 0,
-    streetName: car.leaving ? 'The forest — turn back' : (car.road?.name ?? null),
+    streetName: car.leaving ? '반송동 밖이에요 — 돌아가세요' : (car.road?.name ?? null),
     objective: deliveryLine(),
     paused: held.paused,
     x: car.x, y: car.y, heading: car.heading,

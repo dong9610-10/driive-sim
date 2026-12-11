@@ -4,6 +4,7 @@
 import {readFileSync, writeFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import {buildWorld} from '../src/world/model.js';
+import {makeBoundary} from '../src/world/boundary.js';
 
 const city = JSON.parse(readFileSync('public/data/city.json', 'utf8'));
 const [lat0, lon0] = city.meta.origin;
@@ -61,6 +62,30 @@ for (let pass = 0; pass < 12; pass++) {
   }
   heights = next;
 }
+// 반송동 경계 밖: 낮은 언덕. 경계 밖은 차가 갈 수 없고(숲이 막는다) 도로는 경계 밖 65m에서 끝나므로,
+// HILL_FROM(130m)부터 서서히 솟게 해도 도로·건물 높이는 그대로다. 세상의 끝처럼 평평하게 끝나지 않고
+// 숲 너머로 구릉이 보이게 하려는 것이다. 실제 지형이 아니라 배경이다.
+const HILL_FROM = 130, HILL_FULL = 520;
+if (city.boundary) {
+  const B = makeBoundary(city.boundary.ring);
+  const hash = (i, j, s) => { const v = Math.sin(i * 127.1 + j * 311.7 + s * 74.7) * 43758.5453; return v - Math.floor(v); };
+  const noise = (x, y, w, s) => {
+    const gx = x / w, gy = y / w, i = Math.floor(gx), j = Math.floor(gy), u = gx - i, v = gy - j;
+    const f = t => t * t * (3 - 2 * t), a = hash(i, j, s), b = hash(i + 1, j, s), c = hash(i, j + 1, s), d = hash(i + 1, j + 1, s);
+    return (a * (1 - f(u)) + b * f(u)) * (1 - f(v)) + (c * (1 - f(u)) + d * f(u)) * f(v);
+  };
+  const smooth = (a, b, t) => { const k = Math.max(0, Math.min(1, (t - a) / (b - a))); return k * k * (3 - 2 * k); };
+  let raised = 0;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const x = minX + i * (maxX - minX) / (nx - 1), y = minY + j * (maxY - minY) / (ny - 1);
+    const d = B.sdf(x, y, HILL_FULL + 100);
+    if (d <= HILL_FROM) continue;
+    const hill = 10 + 22 * noise(x, y, 640, 1) + 9 * noise(x, y, 260, 2);
+    heights[j * nx + i] += smooth(HILL_FROM, HILL_FULL, d) * hill;
+    raised++;
+  }
+  console.log(`hills: raised ${raised} samples outside ${city.boundary.name}`);
+}
 // Match the game's triangular interpolation at the local origin, making groundHeight(0, 0) zero.
 const gx = -minX * (nx - 1) / (maxX - minX), gy = -minY * (ny - 1) / (maxY - minY);
 const ix = Math.floor(gx), iy = Math.floor(gy), fx = gx - ix, fy = gy - iy;
@@ -69,6 +94,6 @@ const h01 = heights[(iy + 1) * nx + ix], h11 = heights[(iy + 1) * nx + ix + 1];
 const base = fx >= fy ? h00 + (h10 - h00) * fx + (h11 - h10) * fy : h00 + (h11 - h01) * fx + (h01 - h00) * fy;
 heights = heights.map(h => Math.round((h - base) * 100) / 100);
 const field = {nx, ny, minX, maxX, minY, maxY, heights, base: Math.round(base * 100) / 100,
-  source: 'USGS SRTM via Mapzen Terrain Tiles', sourceUrl: url};
+  source: 'USGS SRTM via Mapzen Terrain Tiles' + (city.boundary ? ' (+ background hills outside the boundary)' : ''), sourceUrl: url};
 writeFileSync('public/data/heightfield.json', JSON.stringify(field));
 console.log(`terrain: ${nx}x${ny}, origin ${field.base}m, range ${Math.min(...heights)}..${Math.max(...heights)}m`);

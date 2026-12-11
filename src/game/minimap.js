@@ -105,11 +105,13 @@ export function createMinimap(world) {
 
       // The edge of the world, so you can see the forest coming instead of discovering it. Drawn
       // under everything else as a band of green outside the city bounds.
-      if (bounds) {
-        const corners = [
-          [bounds.minX, bounds.minY], [bounds.maxX, bounds.minY],
-          [bounds.maxX, bounds.maxY], [bounds.minX, bounds.maxY],
-        ].map(([x, y]) => toMap(x, y))
+      // 반송동 경계가 있으면 숲 선(경계 밖 72m) 바깥을 숲색으로 덮고, 반송동 경계선은 점선으로 그린다.
+      const edgeRing = world.boundary?.forestRing?.length ? world.boundary.forestRing : bounds ? [
+        [bounds.minX, bounds.minY], [bounds.maxX, bounds.minY],
+        [bounds.maxX, bounds.maxY], [bounds.minX, bounds.maxY], [bounds.minX, bounds.minY],
+      ] : null
+      if (edgeRing) {
+        const corners = edgeRing.map(([x, y]) => toMap(x, y))
         ctx.save()
         ctx.beginPath()
         ctx.rect(-r * 2, -r * 2, r * 4, r * 4)
@@ -125,6 +127,15 @@ export function createMinimap(world) {
         for (const [x, y] of corners.slice(1)) ctx.lineTo(x, y)
         ctx.closePath()
         ctx.stroke()
+        if (world.boundary) {
+          ctx.setLineDash([5, 5])
+          ctx.strokeStyle = 'rgba(255,214,120,.55)'
+          ctx.lineWidth = 1.5
+          ctx.beginPath()
+          world.boundary.ring.forEach(([x, y], i) => { const [px, py] = toMap(x, y); i ? ctx.lineTo(px, py) : ctx.moveTo(px, py) })
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
         // The delivery marker, pinned to the rim when it is off the dial — the same treatment the
       // police get, and for the same reason: knowing roughly which way to go is the whole value of
       // a map you glance at rather than read.
