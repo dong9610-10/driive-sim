@@ -65,9 +65,14 @@ const BAG_PALETTE = [0x3b3a38, 0x5a4636, 0x2f3d4a, 0x6b6257, 0x7a3f3a]
 /** Fraction of people carrying something. */
 const BAG_SHARE = 0.34
 
-// Density is what "alive" means. The simulation costs 0.08ms for 140, so the budget is not the
-// constraint — headroom measured, then spent.
-const COUNT = 340
+// 반송동 편한 드라이브: 340명에서 60명으로 줄였다. 보행자는 플레이어 반경 RECYCLE_AT(170m) 안에서만
+// 재활용되므로 이 수가 곧 주변에 있는 사람 수다(맵 크기와 무관). 화면에 드문드문 20~40명 정도 보인다.
+const COUNT = 60
+/**
+ * 차에 부딪혀도 래그돌로 날아가지 않는다. false면 부딪힌 사람은 넘어지지 않고 옆으로 비켜선다
+ * (strike()와 아래 update의 래그돌 진입 블록). ragdoll.js는 지우지 않고 쓰지 않을 뿐이다.
+ */
+const RAGDOLL = false
 const LOOK_RANGE = 22          // metres within which a head tracks the car
 const SIDEWALK = 1.4           // metres beyond the kerb
 /** Beyond this from the car a pedestrian is recycled; the ring is where they reappear. */
@@ -1130,6 +1135,16 @@ export function createPedestrians(world, scene, signals) {
             const height = pedestrianHeight(ped)
             if (Math.abs(height - elevation) > 2.5) continue
             if (!inBox(ped.x, ped.y, x, y, fx, fy, box, SHOULDER)) continue
+            if (!RAGDOLL) {
+              // 넘어뜨리지 않는다: 차 진행 방향의 옆(지금 서 있는 쪽)으로 밀어내고 놀란 상태(flee)로
+              // 만든다. 겹친 몸은 resolveContacts가 같은 프레임에 차 밖으로 빼낸다.
+              const side = Math.sign(fx * (ped.y - y) - fy * (ped.x - x)) || 1
+              ped.fvx += -fy * side * 6
+              ped.fvy += fx * side * 6
+              ped.flee = FLEE_TIME
+              hits++
+              continue
+            }
             ped.down = 2.2
             const away = Math.atan2(ped.y - y, ped.x - x)
             ped.flipX = Math.cos(away) * 3.2
@@ -1163,6 +1178,8 @@ export function createPedestrians(world, scene, signals) {
         // true is the impact, and the car's own velocity at that instant is the whole grading. The
         // police file is not ours to change, so the strike is DETECTED here rather than announced —
         // and it means the energy comes off the car, which the knock call never carried.
+        // 래그돌을 끈 상태에서는 넘어질 일이 없다. 혹시 남은 down 값은 지우고 서 있게 한다.
+        if (!RAGDOLL && ped.down > 0 && !ped.rag) { ped.down = 0; ped.hitBy = null }
         if (ped.down > 0 && !ped.rag) {
           // WHO HIT THEM. This used to read the player's car unconditionally, which was true while
           // the player was the only thing that could knock anybody over. Now a bus can, and taking
