@@ -525,7 +525,9 @@ export function buildWorld(city, findel = null) {
   // it already hands back its synthetic townhouse footprints through `registerBuildings`. One source
   // of truth: what is drawn is what is collided with.
 
-  const buildings = city.buildings.map((b, id) => ({id, pts: b.pts, h: b.h, aabb: aabbOf(b.pts)}))
+  // kind(OSM building 값), name("343동" 같은 동 이름), levels(층수)는 렌더러 외관용으로만 넘긴다.
+  const buildings = city.buildings.map((b, id) => ({id, pts: b.pts, h: b.h, aabb: aabbOf(b.pts),
+    kind: b.kind ?? null, name: b.name ?? null, levels: b.levels ?? null}))
 
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
   const stretch = (box) => {

@@ -14,9 +14,10 @@ import {buildBridges} from './bridges.js';
 import {groundGeometry, drapeGeometry} from './terrain-mesh.js';
 import {buildOutskirts, shadeOutskirtsGround, forestEdgeTrees} from './outskirts.js';
 import {buildRoadSigns} from './roadsigns.js';
+import {classifyBuildings, rooftopBoxes, digitAtlas, wordAtlas, buildComplexFences, BK, APT_MIN_H, WORDS, WORD_COLS, WORD_ROWS} from './buildingdress.js';
 import {roadMarkInfo, MARK_VERTEX_HEAD, MARK_VERTEX_BODY, MARK_FRAGMENT_HEAD, MARK_FRAGMENT_BODY} from './roadmarks.js';
 import {makeCar, makeCarFleet} from './car.js';
-import {buildDecorations, buildSignals, buildCathedral} from './decor.js';
+import {buildDecorations, buildSignals} from './decor.js';
 import {propSpot, shoveClear, inFootprint, PROP_CLEAR} from './clearance.js';
 import {createSiting} from './siting.js';
 import {makeBollards, makeBins, makeBenches, makeShelters, makeKoreanShelters, makeBikeRacks, makeSignPosts, makePlanters, makeHydrants} from './streetprops.js';
@@ -26,7 +27,6 @@ import {buildFindel} from './airport.js';
 import {buildParks} from './parks.js';
 import {setHeightfield, setWaterPatches, groundHeight, minGroundUnder, seatGroundUnder, hasTerrain, surfaceHeight} from '../world/terrain.js';
 import {makeDog, makePigeonFleet} from './critters.js';
-import {buildEasterEggs} from './eastereggs.js';
 import {EffectComposer} from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import {RenderPass} from 'three/examples/jsm/postprocessing/RenderPass.js';
 import {UnrealBloomPass} from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
@@ -221,9 +221,7 @@ export function createScene(world) {
   scene.add(roadSigns.group);
   console.info(`guide signs: ${roadSigns.count}`);
   window.__props = Object.assign(window.__props ?? {}, {guideSigns: roadSigns.signs});
-  // --- the Pont Rouge: the one landmark that gets its own structure ------------------------
   scene.add(buildBridges(world));
-  scene.add(buildPontRouge(world));
   // --- city dressing + signal heads --------------------------------------------------------
   const decor = buildDecorations(world);
   scene.add(decor.group);
@@ -231,10 +229,13 @@ export function createScene(world) {
   // --- fountain jets: one Points cloud over all real fountains, arcing water stepped in update()
   const fountainJets = buildFountainJets(world.fountains ?? []);
   if (fountainJets) scene.add(fountainJets.points);
-  scene.add(buildCathedral(world));
   // --- buildings: ONE merged geometry, procedural facade shader ----------------------------
   const buildings = buildBuildings(world);
   scene.add(buildings.mesh);
+  // --- 아파트 단지 울타리와 출입구 문주(이름 있는 단지 폴리곤을 따라, 보기 전용) ---------------
+  const fences = buildComplexFences(world);
+  scene.add(fences.group);
+  console.info(`complex fences: ${world.complexes?.length ?? 0} complexes, ${fences.gates} gate posts`);
   // --- green + water, flat tinted fills ----------------------------------------------------
   scene.add(buildPolys(world.green, 0x2e4a33, 0));
   // --- water: OSM 영역(섬 포함)과 물길(public/data/water-osm.json). 패치된 고인 물은 수위에 평평하게,
@@ -249,15 +250,14 @@ export function createScene(world) {
   const dressing = buildOpenSpaceDressing(world);
   dressing.name = 'openSpaceDressing';
   scene.add(dressing);
-  // --- easter eggs: Spider-Man swinging overhead, Hulk in a park, dinosaurs by the treeline,
-  // stormtroopers at the airport. Animated from the scene's own update() so main.js is untouched. --
-  let eggs = null;
-  try { eggs = buildEasterEggs(world); scene.add(eggs.group); world.eggs = eggs; } catch { /* eggs are optional */ }
+  // 룩셈부르크 이스터에그(스파이더맨·헐크·공룡·스톰트루퍼)와 랜드마크(성당·황금 여신상·붉은 다리)는
+  // 룩셈부르크 좌표에 박혀 있어 반송동에서는 엉뚱한 곳에 생겼다. 빼 두었다(eastereggs.js는 남김).
+  const eggs = null;
   // --- trees: instanced broadleaf, real crowns + bark; the 2,467 mapped city trees ----------
   // Clear any tree that would grow ON TOP of a landmark — a broadleaf crown planted at the
   // cathedral or the Gëlle Fra hides the very thing it stands next to. These are the two anchored
   // monument positions (true projected coords); keep everything else exactly as surveyed.
-  const LANDMARKS = [[136, -247, 32], [0, -322, 24]];   // [x, y, clear-radius]
+  const LANDMARKS = [];   // [x, y, clear-radius] — 반송동에는 나무를 비울 기념물이 없다
   // Drop any OSM tree that stands ON a carriageway — ~15% of them fall within a road's width from
   // mapping imprecision, and a tree growing out of the road you're driving on is the worst artifact.
   // Test against the drivable edges' half-width (+0.5m margin) using the world's broad phase.
@@ -1255,45 +1255,45 @@ function buildPontRouge(world) {
 // One merged extrusion for every building; the facade lives in the fragment shader.
 // Per-fragment facade from world position: zero textures, crisp at any distance.
 //
-// 동탄 외관. OSM 건물에는 용도 태그가 없고 높이(h)만 있다. 높이 분포가 확실히 둘로 갈린다:
-// 1,280동이 10m 미만(대부분 3층 기본값 9.6m), 650동이 40m 이상(아파트). 그래서 높이로 나눈다.
-//   - APT_MIN_H 이상: 한국 아파트. 미색 벽, 세대마다 벽기둥, 층마다 발코니 난간 띠와 확장형 통창,
-//     1층 화강석 저층부와 공동현관, 꼭대기 브랜드 색 크라운. 밤에는 세대 단위로 불이 켜진다.
-//   - 그 미만: 상가·저층. 타일·벽돌 톤 벽, 가로로 긴 창, 층마다 원색 간판, 1층 상가 유리.
+// 동탄 외관. OSM 건물 종류·이름·높이로 나눈다(src/render/buildingdress.js의 classifyBuildings):
+//   - 판상형(SLAB)·타워형(TOWER) 아파트: 미색 벽, 세대 벽기둥, 층마다 발코니 띠와 확장형 통창, 1층 화강석
+//     저층부와 공동현관, 꼭대기 색 띠. 판상형 박공벽과 타워형 큰 벽에는 단지 로고와 "1203" 같은 동 번호.
+//     밤에는 세대 단위로 따뜻한/차가운 불이 켜진다. 지붕 위에 옥탑(기계실)이 선다.
+//   - 업무·상업 고층(OFFICE): 유리 커튼월, 층마다 스팬드럴 띠, 1층 로비와 간판.
+//   - 초고층(LANDMARK, 150m 이상): 커튼월 + 세로 핀 + 밤에 빛나는 꼭대기. OSM 높이를 그대로 쓴다.
+//   - 저층 상가(LOW): 타일 벽, 1층 상가 유리, 업종 이름 간판(근처 OSM POI 업종 우선, 상호 없음).
+//   - 단독·저층 주거(HOUSE): 간판 없는 벽과 창.
 // 건물마다 벽색과 강조색을 위치에서 결정적으로 뽑아 정점 속성으로 넘긴다(새로고침해도 같다).
-const APT_MIN_H = 20;
 const APT_WALLS = [0xe2ded6, 0xdcd8ce, 0xe6e0d2, 0xd4d4d0, 0xe0dacb, 0xd6cebf, 0xdfe0dc];
 const APT_ACCENTS = [0x2d4766, 0x6e3434, 0x3c6150, 0x5a4a3c, 0x4a5058, 0x8a7448, 0x2f5f7a, 0x7a5a3a];
 const LOW_WALLS = [0xb8b2a8, 0x9a948c, 0xc9c1b2, 0x8c5c4a, 0xa86e56, 0xd4d0c8, 0x7f8790, 0xbfae96];
+const OFFICE_FRAMES = [0x8a929a, 0x6f7780, 0xb0b4b8, 0x4c5560, 0x9a9488];
 function buildBuildings(world) {
   const pos = [], norm = [], rnd = [], idx = [], bas = [], hgt = [], wall = [], acc = [], segs = [], gnd = [];
+  const kindA = [], signA = [], shopA = [];
   const cW = new THREE.Color(), cA = new THREE.Color();
+  const dress = classifyBuildings(world);
+  const counts = {};
   let v = 0;
-  for (const bl of world.buildings) {
-    const pts = bl.pts, n = pts.length, h = bl.h;
-    // Drop degenerate footprints: OSM building:part and barrier=wall outlines can be a sliver
-    // (2 points, or a near-zero-area strip) and extrude into a 2D wall standing on edge — the
-    // "thin wall" artifact. A real building encloses area; require it.
-    let area2 = 0;
-    for (let i = 0; i < n - 1; i++) area2 += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1];
-    if (n < 4 || Math.abs(area2) < 12) continue;
-    // Deterministic per-building seed from the footprint, so colours survive a reload.
-    const seed = pseudo(pts[0][0] * 0.137 + pts[0][1] * 0.271 + n * 1.7);
-    const apt = h >= APT_MIN_H;
-    const pickOf = (list, salt) => list[Math.floor(pseudo(seed * 91.7 + salt) * list.length) % list.length];
-    cW.setHex(pickOf(apt ? APT_WALLS : LOW_WALLS, 1.3));
-    cA.setHex(pickOf(APT_ACCENTS, 7.9));
-    const pushAttrs = () => {
-      rnd.push(seed); hgt.push(h);
-      wall.push(cW.r, cW.g, cW.b); acc.push(cA.r, cA.g, cA.b);
-    };
-    // Seat the building at its footprint CENTROID's ground — where it meets the street — minus a
-    // small 0.3m bury. Seating at the lowest corner sank street-facing storefronts below the road on
-    // sloped footprints; the centroid keeps the visible face at street level. Top is floor + height.
-    const base = seatGroundUnder(pts) - 0.3;
-    const top = base + h;
-    const foundation = Math.min(base, minGroundUnder(pts) - 0.5);
-    // walls
+  const pushFlat = (pts, base, top, h, seed, kind, shop) => {
+    // 평지붕 — ear-clipped. Fan triangulation was tried first and produced a black pyramid over a
+    // concave footprint. ShapeUtils handles concavity and costs nothing at build time.
+    const roofStart = v;
+    const flat = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+      const [x, y] = pts[i];
+      pos.push(x, top, -y); norm.push(0, 1, 0); bas.push(base); segs.push(0, 0, 0); gnd.push(0);
+      rnd.push(seed); hgt.push(h); wall.push(cW.r, cW.g, cW.b); acc.push(cA.r, cA.g, cA.b);
+      kindA.push(kind); signA.push(0, 0, 0, 0); shopA.push(shop[0], shop[1]);
+      flat.push(new THREE.Vector2(x, y));
+      v++;
+    }
+    for (const tri of THREE.ShapeUtils.triangulateShape(flat, [])) {
+      idx.push(roofStart + tri[0], roofStart + tri[2], roofStart + tri[1]);
+    }
+  };
+  const pushWalls = (pts, base, foundation, top, h, seed, kind, shop, numWalls = null, number = 0) => {
+    const n = pts.length;
     for (let i = 0; i < n - 1; i++) {
       const [x1, y1] = pts[i], [x2, y2] = pts[i + 1];
       const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
@@ -1302,6 +1302,9 @@ function buildBuildings(world) {
       // their parent building, and two coplanar facades with different window seeds z-fight
       // into a dithered static patch. The nudge is invisible and breaks every such tie.
       const ox = nx * (0.015 + seed * 0.025), oy = -nz * (0.015 + seed * 0.025);
+      // 동 번호 벽: (번호, 자릿수 + 글자폭/10, 벽 가운데 월드 x, 월드 z)
+      const nw = numWalls?.get(i);
+      const sg = nw ? [number, String(number).length + nw.chW / 10, nw.cx, -nw.cy] : [0, 0, 0, 0];
       // 경사지 기단: 바닥은 무게중심 지면에 앉히므로 오르막 쪽 벽은 땅이 기단·현관을 덮고, 내리막 쪽은
       // 현관이 길 위로 뜬다. 정점마다 "이 자리 지면 - 바닥 지면"(aGnd)을 넘겨 셰이더가 저층부·현관·상가
       // 유리를 그 자리의 실제 지면선에 맞춘다(위층 창 줄은 바닥 기준 그대로). 긴 벽은 지면을 따라가도록
@@ -1313,7 +1316,11 @@ function buildBuildings(world) {
         pos.push(ax, foundation, -ay, bx, foundation, -by, ax, top, -ay, bx, top, -by);
         const ga = groundHeight(ax, -ay) - (base + 0.3), gb = groundHeight(bx, -by) - (base + 0.3);
         gnd.push(ga, gb, ga, gb);
-        for (let k = 0; k < 4; k++) { norm.push(nx, 0, nz); bas.push(base); pushAttrs(); }
+        for (let k = 0; k < 4; k++) {
+          norm.push(nx, 0, nz); bas.push(base);
+          rnd.push(seed); hgt.push(h); wall.push(cW.r, cW.g, cW.b); acc.push(cA.r, cA.g, cA.b);
+          kindA.push(kind); signA.push(...sg); shopA.push(shop[0], shop[1]);
+        }
         // 벽 자체 좌표: 시작점 0 → 끝점 len, 벽 길이, 벽 번호. 공동현관을 이 좌표로 놓아야
         // 벽 끝·모서리에서 잘리지 않는다.
         const u0 = len * f0, u1 = len * f1;
@@ -1322,21 +1329,45 @@ function buildBuildings(world) {
         v += 4;
       }
     }
-    // flat roof — ear-clipped. Fan triangulation was tried first and produced a black
-    // pyramid over the Coque: a concave footprint fanned from vertex 0 spikes across
-    // itself. ShapeUtils handles concavity and costs nothing at build time.
-    const roofStart = v;
-    const flat = [];
-    for (let i = 0; i < n - 1; i++) {
-      const [x, y] = pts[i];
-      pos.push(x, top, -y); norm.push(0, 1, 0); bas.push(base); pushAttrs(); segs.push(0, 0, 0); gnd.push(0);
-      flat.push(new THREE.Vector2(x, y));
-      v++;
-    }
-    for (const tri of THREE.ShapeUtils.triangulateShape(flat, [])) {
-      idx.push(roofStart + tri[0], roofStart + tri[2], roofStart + tri[1]);
+  };
+  for (const bl of world.buildings) {
+    const pts = bl.pts, n = pts.length, h = bl.h;
+    // Drop degenerate footprints: OSM building:part and barrier=wall outlines can be a sliver
+    // (2 points, or a near-zero-area strip) and extrude into a 2D wall standing on edge — the
+    // "thin wall" artifact. A real building encloses area; require it.
+    let area2 = 0;
+    for (let i = 0; i < n - 1; i++) area2 += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1];
+    if (n < 4 || Math.abs(area2) < 12) continue;
+    // Deterministic per-building seed from the footprint, so colours survive a reload.
+    const seed = pseudo(pts[0][0] * 0.137 + pts[0][1] * 0.271 + n * 1.7);
+    const info = dress.get(bl) ?? {kind: h >= APT_MIN_H ? BK.SLAB : BK.LOW, number: 0, numWalls: new Map(), words: [-1, -1]};
+    const kind = info.kind;
+    counts[kind] = (counts[kind] ?? 0) + 1;
+    const apt = kind === BK.SLAB || kind === BK.TOWER;
+    const pickOf = (list, salt) => list[Math.floor(pseudo(seed * 91.7 + salt) * list.length) % list.length];
+    cW.setHex(pickOf(apt ? APT_WALLS : (kind === BK.OFFICE || kind === BK.LANDMARK) ? OFFICE_FRAMES : LOW_WALLS, 1.3));
+    cA.setHex(pickOf(APT_ACCENTS, 7.9));
+    // Seat the building at its footprint CENTROID's ground — where it meets the street — minus a
+    // small 0.3m bury. Seating at the lowest corner sank street-facing storefronts below the road on
+    // sloped footprints; the centroid keeps the visible face at street level. Top is floor + height.
+    const base = seatGroundUnder(pts) - 0.3;
+    const top = base + h;
+    const foundation = Math.min(base, minGroundUnder(pts) - 0.5);
+    pushWalls(pts, base, foundation, top, h, seed, kind, info.words, apt ? info.numWalls : null, info.number);
+    pushFlat(pts, base, top, h, seed, kind, info.words);
+    // 옥탑: 지붕 위 기계실·계단실(같은 벽색, 위에 강조색 띠)
+    if (apt || kind === BK.LANDMARK) {
+      for (const box of rooftopBoxes(bl, kind)) {
+        pushWalls(box.pts, top, top, top + box.h, box.h, seed, BK.ROOFTOP, [-1, -1]);
+        pushFlat(box.pts, top, top + box.h, box.h, seed, BK.ROOFTOP, [-1, -1]);
+        counts.rooftop = (counts.rooftop ?? 0) + 1;
+      }
     }
   }
+  window.__props = Object.assign(window.__props ?? {}, {dongNumbers: [...dress.entries()]
+    .filter(([, i]) => i.numWalls.size).slice(0, 40)
+    .map(([b, i]) => ({id: b.id, number: i.number, kind: i.kind, h: b.h, walls: [...i.numWalls.values()].map(w => [w.cx, w.cy])}))});
+  console.info(`building facades: ${Object.entries(counts).map(([k, c]) => `${Object.keys(BK).find(n => BK[n] === Number(k))?.toLowerCase() ?? k} ${c}`).join(', ')}`);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aBase', new THREE.Float32BufferAttribute(bas, 1));
@@ -1347,12 +1378,16 @@ function buildBuildings(world) {
   g.setAttribute('aAcc', new THREE.Float32BufferAttribute(acc, 3));
   g.setAttribute('aSeg', new THREE.Float32BufferAttribute(segs, 3));
   g.setAttribute('aGnd', new THREE.Float32BufferAttribute(gnd, 1));
+  g.setAttribute('aKind', new THREE.Float32BufferAttribute(kindA, 1));
+  g.setAttribute('aSign', new THREE.Float32BufferAttribute(signA, 4));
+  g.setAttribute('aShop', new THREE.Float32BufferAttribute(shopA, 2));
   g.setIndex(idx);
 
   const uniforms = {
     uNight: {value: 0},
     uRoof: {value: new THREE.Color(0x77756f)},     // 평지붕 콘크리트
   };
+  const NW = WORDS.length.toFixed(1), WC = WORD_COLS.toFixed(1), WR = WORD_ROWS.toFixed(1);
   const mat = new THREE.ShaderMaterial({
     uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.lights, THREE.UniformsLib.fog, uniforms]),
     lights: true, fog: true,
@@ -1367,11 +1402,13 @@ function buildBuildings(world) {
       #include <fog_pars_vertex>
       #include <shadowmap_pars_vertex>
       attribute float aRnd; attribute float aBase; attribute float aH; attribute vec3 aWall; attribute vec3 aAcc; attribute vec3 aSeg; attribute float aGnd;
-      varying float vGnd;
+      attribute float aKind; attribute vec4 aSign; attribute vec2 aShop;
+      varying float vGnd; varying float vKind; varying vec4 vSign; varying vec2 vShop;
       varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc; varying vec3 vSeg;
       varying vec3 vWorld; varying vec3 vNormalW;
       void main(){
         vRnd = aRnd; vH = aH; vWall = aWall; vAcc = aAcc; vSeg = aSeg; vGnd = aGnd;
+        vKind = aKind; vSign = aSign; vShop = aShop;
         vLocalY = position.y - aBase;   // height above THIS building's own floor, terrain-independent
         vec4 wp = modelMatrix * vec4(position, 1.0);
         vWorld = wp.xyz;
@@ -1393,7 +1430,8 @@ function buildBuildings(world) {
       #include <shadowmap_pars_fragment>
       #include <shadowmask_pars_fragment>
       uniform float uNight; uniform vec3 uRoof;
-      varying float vGnd;
+      uniform sampler2D uDigits; uniform sampler2D uWords;
+      varying float vGnd; varying float vKind; varying vec4 vSign; varying vec2 vShop;
       varying float vRnd; varying float vLocalY; varying float vH; varying vec3 vWall; varying vec3 vAcc; varying vec3 vSeg;
       varying vec3 vWorld; varying vec3 vNormalW;
       // cheap hash — per-window randomness
@@ -1414,19 +1452,46 @@ function buildBuildings(world) {
       vec3 homeLight(vec2 c){
         return mix(vec3(0.92, 0.96, 1.0), vec3(1.0, 0.80, 0.55), step(0.55, hash(c * 3.1))) * (1.15 + 0.4 * hash(c * 5.3));
       }
+      // 간판 글자: 아틀라스의 word번째 칸, 칸 안 좌표 t(0..1). 흰 글자 알파를 돌려준다.
+      float wordAlpha(float word, vec2 t, float lod){
+        float inside = step(0.0, t.x) * step(t.x, 1.0) * step(0.0, t.y) * step(t.y, 1.0);
+        vec2 uv = vec2((mod(word, ${WC}) + clamp(t.x, 0.0, 1.0)) / ${WC}, 1.0 - (floor(word / ${WC}) + 1.0 - clamp(t.y, 0.0, 1.0)) / ${WR});
+        return textureLod(uWords, uv, lod).r * inside;
+      }
+      // 간판 한 칸: 바탕색 s 위에 업종 글자. 흰 바탕이면 빨간 글자.
+      vec3 signFace(vec2 cell, vec2 t, float lod){
+        vec3 s = signColor(cell);
+        float hw = hash(cell * 3.1 + 0.7);
+        float word = floor(hash(cell * 5.7 + 1.3) * ${NW});
+        word = (hw < 0.7 && vShop.y >= 0.0) ? vShop.y : word;
+        word = (hw < 0.45 && vShop.x >= 0.0) ? vShop.x : word;
+        float a = wordAlpha(word, t, lod);
+        vec3 ink = s.r + s.g + s.b > 2.6 ? vec3(0.75, 0.08, 0.08) : vec3(1.0);
+        return mix(s, ink, a);
+      }
       void main(){
         bool roof = vNormalW.y > 0.7;
-        vec3 N = gl_FrontFacing ? vNormalW : -vNormalW;
+        // 카메라 쪽을 보는 법선. gl_FrontFacing으로 뒤집으면 발자국 감김 방향(OSM은 정해져 있지 않다)에
+        // 따라 바깥에서 본 벽이 안쪽 법선을 갖게 되어 조명과 글자 방향이 틀어졌다. 카메라 위치로 정한다.
+        vec3 N = dot(vNormalW, cameraPosition - vWorld) >= 0.0 ? vNormalW : -vNormalW;
         vec3 nl = vec3(0.0);
         #if NUM_DIR_LIGHTS > 0
           nl += directionalLights[0].color * max(dot(N, directionalLights[0].direction), 0.0) * getShadowMask();
         #endif
         nl += ambientLightColor;
         vec3 selfLit = vec3(0.035, 0.04, 0.055);    // night walls silhouette instead of vanishing
-        // facade coordinate: distance along the wall (from world xz) x height
-        vec2 fc = vec2(dot(vWorld.xz, vec2(vNormalW.z, -vNormalW.x)), vLocalY);
+        // 벽 좌표: 벽을 바깥에서 본 사람 기준 오른쪽(+) 방향 거리 x 높이. 카메라를 향한 법선(N)으로
+        // 잡아야 발자국 감김 방향과 상관없이 글자가 뒤집히지 않는다.
+        vec2 tN = vec2(N.z, -N.x);
+        vec2 fc = vec2(dot(vWorld.xz, tN), vLocalY);
+        // 글자 텍스처 LOD: 픽셀 하나가 덮는 미터(분기 밖에서 미분). 분기 안에서는 textureLod만 쓴다
+        // (D3D 셰이더 컴파일러는 분기 안의 미분·암묵적 미분 샘플링을 싫어한다).
+        float mpp = max(max(abs(dFdx(fc.x)), abs(dFdy(fc.x))), max(abs(dFdx(vLocalY)), abs(dFdy(vLocalY))));
+        float lodWords = log2(max(mpp * 70.0, 1e-3));
+        float lodDigits = log2(max(mpp * 32.0, 1e-3));
         // 이 자리 지면선 기준 높이. 저층부·현관·상가 유리는 이것으로, 층 줄은 vLocalY로 그린다.
         float gy = vLocalY - clamp(vGnd, -8.0, 8.0);
+        float kind = floor(vKind + 0.5);
         vec3 col;
 
         if (roof) {
@@ -1437,20 +1502,35 @@ function buildBuildings(world) {
           base *= 0.95 + 0.1 * hash(floor(vWorld.xz * 0.7));
           col = base * (nl + selfLit);
 
-        } else if (vH >= ${APT_MIN_H.toFixed(1)}) {
+        } else if (kind > 5.5) {
+          // ---------------- 옥탑(기계실·계단실) ----------------
+          vec3 wallC = vWall * 0.97;
+          col = wallC * (nl + selfLit);
+          if (vLocalY > vH - 0.6) col = vAcc * (nl + selfLit);
+          if (fract(fc.x / 9.0) < 0.11 && vLocalY < 2.2) col = vec3(0.25, 0.26, 0.28) * (nl + selfLit);   // 철문
+
+        } else if (kind > 0.5 && kind < 2.5) {
           // ---------------- 아파트 ----------------
+          bool tower = kind > 1.5;
           float S = 2.9;                                   // 층고
-          float UNIT = 7.5;                                // 세대 폭
+          float UNIT = tower ? 5.6 : 7.5;                  // 세대 폭(타워형은 좁고 세로 강조가 많다)
           float storey = floor(vLocalY / S), sy = fract(vLocalY / S);
           float unitId = floor(fc.x / UNIT), ux = fract(fc.x / UNIT);
           vec2 cellId = vec2(unitId, storey);
           float topY = vH;
           bool podium = gy < S * 1.2;                 // 1층 화강석 저층부
           bool parapet = vLocalY > topY - 1.1;             // 옥상 난간벽
-          bool crown = vLocalY > topY - S * 2.2;           // 꼭대기 두 층: 브랜드 색 띠
+          bool crown = vLocalY > topY - S * (tower ? 3.2 : 2.2);   // 꼭대기 색 띠
           bool pier = ux < 0.14;                           // 세대 사이 벽기둥
+          bool accentPier = tower && pier && mod(unitId, 3.0) < 0.5;   // 타워형: 세 세대마다 색 기둥
           vec3 wallC = vWall * (0.985 + 0.03 * hash(floor(fc * 1.5)));   // 도장 얼룩
           col = wallC * (nl + selfLit);
+          // 동 번호 벽: 판상형 박공벽은 창 없는 민벽, 타워형은 번호 둘레만 민벽.
+          bool numWall = vSign.x > 0.5;
+          float digits = floor(vSign.y + 0.001), chW = fract(vSign.y) * 10.0, chH = chW * 1.45;
+          float xr = fc.x - dot(vSign.zw, tN);
+          float y0 = topY - 3.4 - chH;
+          bool numPanel = numWall && (!tower || (abs(xr) < digits * chW * 0.5 + 1.2 && vLocalY > y0 - 1.0 && vLocalY < y0 + chH + 3.6));
 
           if (podium) {
             // 1층은 막힌 화강석 저층부로 그린다. 처음엔 필로티(기둥 사이가 빈 어두운 공간)로
@@ -1463,10 +1543,8 @@ function buildBuildings(world) {
             stone *= mix(0.72, 1.0, smoothstep(0.0, 0.03, sj));               // 판석 줄눈
             col = stone * (nl + selfLit);
             // 공동현관: 폭 2.4m 높이 2.4m 유리문 + 문틀 + 캐노피(반폭 2.2m).
-            // 월드 좌표 30m 격자로 놓았더니 아파트 벽 6,403개 중 현관 1,722개가 벽 끝·모서리에
-            // 걸려 잘렸다(코덱스 재리뷰). 그래서 벽 자체 좌표(vSeg.x = 시작점부터 거리, vSeg.y =
-            // 벽 길이)로 놓는다: 벽을 약 30m 칸으로 균등 분할하고 칸 가운데에만 둔다. 10m 미만
-            // 벽에는 두지 않는다. 칸이 최소 10m라 가운데 현관(±2.2m)은 벽 끝에 닿지 않는다.
+            // 벽 자체 좌표(vSeg.x = 시작점부터 거리, vSeg.y = 벽 길이)로 놓는다: 벽을 약 30m 칸으로
+            // 균등 분할하고 칸 가운데에만 둔다. 10m 미만 벽에는 두지 않는다.
             float wallLen = vSeg.y;
             float nSeg = max(1.0, floor(wallLen / 30.0 + 0.5));
             float segLen = wallLen / nSeg;
@@ -1486,8 +1564,12 @@ function buildBuildings(world) {
             }
           } else if (parapet) {
             col = mix(vAcc, wallC, step(0.55, fract((vLocalY - topY + 1.1) / 1.1 * 1.0))) * (nl + selfLit);
+          } else if (numPanel) {
+            // 민벽: 위쪽 색 띠만 이어지고 세로로 얕은 줄눈
+            col = (crown && !numWall ? vAcc : wallC) * (nl + selfLit);
+            col *= 0.97 + 0.03 * step(0.5, fract(fc.x / 3.0));
           } else if (pier) {
-            col = (crown ? vAcc : wallC * 0.93) * (nl + selfLit);
+            col = (crown || accentPier ? vAcc : wallC * 0.93) * (nl + selfLit);
           } else if (sy < 0.42) {
             // 발코니 난간 띠(밝은 판) + 슬래브 끝의 얇은 그림자선
             vec3 band = crown ? vAcc : wallC * 1.04;
@@ -1510,6 +1592,75 @@ function buildBuildings(world) {
             col = mix(dayGlass, homeLight(cellId), lit);
             if (mullion) col = wallC * 0.95 * (nl + selfLit) + vec3(0.02) * uNight;
           }
+          // 동 번호 "1203"과 그 위 단지 로고(강조색 마름모). 상호·단지 이름은 쓰지 않는다.
+          if (numWall && !podium) {
+            float lx = xr + digits * chW * 0.5, ly = vLocalY - y0;
+            if (lx > 0.0 && lx < digits * chW && ly > 0.0 && ly < chH) {
+              float kk = floor(lx / chW);
+              float dg = mod(floor(vSign.x / pow(10.0, digits - 1.0 - kk) + 0.0001), 10.0);
+              vec2 guv = vec2((dg + clamp(fract(lx / chW) * 1.12 - 0.06, 0.0, 1.0)) / 10.0, ly / chH);
+              float a = textureLod(uDigits, guv, lodDigits).r;
+              col = mix(col, vAcc * 0.6 * (nl + selfLit) + vAcc * 0.25 * uNight, a);
+            }
+            vec2 lp = vec2(xr, vLocalY - (y0 + chH + 1.5));
+            float logo = step(abs(lp.x) + abs(lp.y) * 1.2, chW * 0.55);
+            float logoIn = step(abs(lp.x) + abs(lp.y) * 1.2, chW * 0.3);
+            col = mix(col, vAcc * 1.05 * (nl + selfLit), logo * (1.0 - logoIn * 0.6));
+          }
+
+        } else if (kind > 2.5 && kind < 4.5) {
+          // ---------------- 업무·상업 고층 / 초고층: 유리 커튼월 ----------------
+          bool landmark = kind > 3.5;
+          float S = landmark ? 3.3 : 3.8;
+          float storey = floor(vLocalY / S), sy = fract(vLocalY / S);
+          float px = fract(fc.x / 1.5);
+          vec2 cell = vec2(floor(fc.x / 6.0), storey);
+          float lum = dot(nl, vec3(0.333));
+          float hgt01 = clamp(vLocalY / max(vH, 1.0), 0.0, 1.0);
+          vec3 glass = mix(vec3(0.17, 0.24, 0.30), vec3(0.42, 0.52, 0.60), hgt01 * 0.55 + 0.45 * hash(floor(vec2(fc.x / 1.5, storey)) + vRnd));
+          glass *= 0.5 + 0.5 * clamp(lum, 0.0, 1.3);
+          float spandrel = step(sy, 0.18);
+          float mull = max(step(px, 0.035), step(0.965, px));
+          float lit = step(hash(cell + vRnd * 7.0), 0.5) * uNight * (1.0 - spandrel);
+          col = mix(glass, vec3(0.85, 0.92, 1.0) * 1.05, lit);
+          col = mix(col, vWall * 0.5 * (nl + selfLit), spandrel);
+          col = mix(col, vWall * (nl + selfLit), mull);
+          if (landmark) {
+            float fin = step(fract(fc.x / 3.0), 0.07);
+            col = mix(col, vWall * 1.1 * (nl + selfLit), fin);
+            float band = step(fract(storey / 10.0), 0.09);
+            col = mix(col, vWall * 0.95 * (nl + selfLit), band);
+            col += vAcc * 1.6 * uNight * step(vH - 14.0, vLocalY);           // 밤에 빛나는 꼭대기
+          }
+          if (gy < 4.6) {
+            // 1층 로비 유리 + 간판 띠
+            vec3 lobby = mix(vec3(0.20, 0.24, 0.27) * (nl * 0.5 + 0.4), vec3(1.0, 0.93, 0.8) * 1.1, uNight);
+            col = gy < 0.4 ? vWall * 0.5 * (nl + selfLit) : lobby;
+            if (fract(fc.x / 3.0) < 0.03) col = vWall * 0.6 * (nl + selfLit);
+            if (gy > 3.7 && gy < 4.4) {
+              vec2 sc = vec2(floor(fc.x / 5.0), 0.0) + vRnd * 9.0;
+              vec3 s = signFace(sc, vec2((fract(fc.x / 5.0) * 5.0 - 1.1) / 2.8, (gy - 3.7) / 0.7), lodWords);
+              col = s * (nl * 0.6 + 0.25) + s * 0.9 * uNight;
+            }
+          }
+          if (vLocalY > vH - 1.0) col = vWall * 0.8 * (nl + selfLit);              // 옥상 난간
+
+        } else if (kind > 4.5) {
+          // ---------------- 단독·저층 주거 ----------------
+          float S = 3.0;
+          float storey = floor(vLocalY / S), sy = fract(vLocalY / S);
+          vec2 cell = vec2(floor(fc.x / 3.6), storey);
+          float cx = fract(fc.x / 3.6);
+          vec3 wallC = vWall * (0.975 + 0.05 * hash(floor(fc * 4.0)));
+          col = wallC * (nl + selfLit);
+          bool win = cx > 0.22 && cx < 0.78 && sy > 0.32 && sy < 0.8 && vLocalY < vH - 0.8 && gy > 0.6;
+          if (win) {
+            float h1 = hash(cell + vRnd * 23.0);
+            vec3 dayGlass = mix(vec3(0.18, 0.22, 0.27), vec3(0.42, 0.5, 0.56), hash(cell * 1.3));
+            col = mix(dayGlass * (nl * 0.6 + 0.25), homeLight(cell), step(h1, 0.55) * uNight);
+            if (abs(cx - 0.5) < 0.012) col = wallC * 0.9 * (nl + selfLit);
+          }
+          if (vLocalY > vH - 0.5) col = wallC * 0.8 * (nl + selfLit);
 
         } else {
           // ---------------- 상가·저층 ----------------
@@ -1536,13 +1687,13 @@ function buildBuildings(world) {
               vec3 nightShop = mix(vec3(0.95, 0.95, 0.9), vec3(1.0, 0.82, 0.55), hash(shopCell * 7.7)) * 1.1;
               col = mix(dayShop * (nl * 0.5 + 0.4), mix(dayShop * 0.3, nightShop, uNight), open);
             }
-            // 1층 간판: 유리 위 전체 폭
+            // 1층 간판: 유리 위 전체 폭, 업종 이름
             if (gy > 2.75 && gy < 3.3) {
-              vec3 s = signColor(shopCell + vRnd * 13.0);
+              vec3 s = signFace(shopCell + vRnd * 13.0, vec2((shopIn.x * 4.2 - 1.0) / 2.2, (gy - 2.75) / 0.55), lodWords);
               col = s * (nl * 0.6 + 0.25) + s * 0.9 * uNight;
             }
           } else if (vLocalY < vH - 0.8) {
-            // 위층: 가로로 긴 창, 일부 칸에 간판
+            // 위층: 가로로 긴 창, 일부 칸에 간판(학원·의원 같은 위층 업종)
             bool win = cx > 0.08 && cx < 0.92 && sy > 0.36 && sy < 0.86;
             bool sign = sy > 0.1 && sy < 0.3 && hash(cell * 1.9 + vRnd) < 0.45;
             if (win) {
@@ -1551,7 +1702,8 @@ function buildBuildings(world) {
               float lit = step(h1, 0.6) * uNight;
               col = mix(dayGlass * (nl * 0.6 + 0.25), homeLight(cell), lit);
             } else if (sign) {
-              vec3 s = signColor(vec2(floor(fc.x / 6.0), storey) + vRnd * 7.0);
+              vec2 sc = vec2(floor(fc.x / 6.0), storey) + vRnd * 7.0;
+              vec3 s = signFace(sc, vec2((fract(fc.x / 6.0) * 6.0 - 1.64) / 2.72, (sy - 0.1) / 0.2), lodWords);
               col = s * (nl * 0.6 + 0.25) + s * 0.8 * uNight;
             }
           } else {
@@ -1562,6 +1714,9 @@ function buildBuildings(world) {
         #include <fog_fragment>
       }`,
   });
+  // 텍스처는 merge 뒤에 넣는다(UniformsUtils.merge가 텍스처를 복제하면 업로드 표시가 사라진다).
+  mat.uniforms.uDigits = {value: digitAtlas()};
+  mat.uniforms.uWords = {value: wordAtlas()};
   const mesh = new THREE.Mesh(g, mat);
   mesh.castShadow = true;
   mesh.receiveShadow = true;

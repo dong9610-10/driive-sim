@@ -17,27 +17,6 @@ const hashAngle = (i) => (Math.sin(i * 78.233) * 43758.5453 % 1 + 1) % 1 * Math.
 export function buildDecorations(world) {
   const group = new THREE.Group();
 
-  // User-selected orange storefront on Rue Jean Origer, anchored to its facade.
-  const mabuhayBuilding = world.buildings.find(b => b.pts.some(p => Math.hypot(p[0]-129.507,p[1]+1028.821)<.1));
-  if (mabuhayBuilding) {
-    const canvas = document.createElement('canvas');
-    canvas.width = 1024; canvas.height = 192;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#21110b'; ctx.fillRect(0,0,1024,192);
-    ctx.strokeStyle = '#e7a451'; ctx.lineWidth = 8; ctx.strokeRect(8,8,1008,176);
-    ctx.font = 'bold 116px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#ffd38b'; ctx.fillText('MABUHAY',512,101);
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.colorSpace = THREE.SRGBColorSpace;
-    const sign = new THREE.Mesh(new THREE.PlaneGeometry(3.3,.62),new THREE.MeshBasicMaterial({map:texture,toneMapped:false}));
-    sign.name = 'mabuhay-sign';
-    // Wall points run west/north; its street-facing normal points south/west.
-    sign.rotation.y = Math.atan2(-.178, .984);
-    sign.position.set(123.386,seatGroundUnder(mabuhayBuilding.pts)+3.12,1027.80);
-    group.add(sign);
-  }
-
-
   // --- cafe verandas: parasol + table at every cafe, colour hashed per cafe ----------------
   if (world.cafes?.length) {
     const n = world.cafes.length;
@@ -114,11 +93,11 @@ export function buildDecorations(world) {
     group.userData.neon = {signs, glows};
   }
 
-  // --- post boxes: Luxembourg post is YELLOW ----------------------------------------------
+  // --- 우체통: 한국 우체통은 빨강 ----------------------------------------------------------
   if (world.postboxes?.length) {
     const g = new THREE.BoxGeometry(0.42, 0.62, 0.30); g.translate(0, 0.75, 0);
     const legG = new THREE.CylinderGeometry(0.05, 0.05, 0.45, 6); legG.translate(0, 0.22, 0);
-    const box = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({color: 0xf5c518}), world.postboxes.length);
+    const box = new THREE.InstancedMesh(g, new THREE.MeshLambertMaterial({color: 0xc8261c}), world.postboxes.length);
     const leg = new THREE.InstancedMesh(legG, new THREE.MeshLambertMaterial({color: 0x3a3d44}), world.postboxes.length);
     const m = new THREE.Matrix4();
     world.postboxes.forEach((p0, i) => {
@@ -263,45 +242,6 @@ export function buildDecorations(world) {
     });
     bushes.castShadow = true;
     group.add(bushes);
-  }
-
-  // --- Gëlle Fra: the landmark monument on the primary square ---------------------------------
-  // The Golden Lady — a 21m granite obelisk on Place de la Constitution, crowned by a 3.3m gilded
-  // winged Nike holding a laurel wreath. Placed on the largest square in the slice, the one the
-  // player will read as the city's heart. Reference: en.wikipedia.org/wiki/Gëlle_Fra.
-  {
-    // Gëlle Fra's TRUE position: Place de la Constitution, 49.60961°N, 6.13000°E, which projects to
-    // local (0, -322). Anchor the monument to that point; if a mapped square sits close, drop it on
-    // the square's centroid so it stands centred on the plaza, otherwise plant it at the true point.
-    const FRA = [0, -322];
-    const squares = (world.squares ?? []).slice()
-      .sort((a, b) => ((a.c[0] - FRA[0]) ** 2 + (a.c[1] - FRA[1]) ** 2) - ((b.c[0] - FRA[0]) ** 2 + (b.c[1] - FRA[1]) ** 2));
-    const nearest = squares[0];
-    const onSquare = nearest && ((nearest.c[0] - FRA[0]) ** 2 + (nearest.c[1] - FRA[1]) ** 2 < 45 * 45);
-    const host = {c: onSquare ? nearest.c : FRA};
-    if (host) {
-      const mon = new THREE.Group();
-      const stoneM = new THREE.MeshLambertMaterial({color: 0x8f8a80});
-      const gold = new THREE.MeshStandardMaterial({color: 0xd4af37, metalness: 0.9, roughness: 0.28,
-        emissive: 0x2a2008, emissiveIntensity: 0.3});
-      const step = new THREE.Mesh(new THREE.CylinderGeometry(3.4, 3.8, 0.6, 16), stoneM); step.position.y = 0.3;
-      const plinth = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.6, 2.4), stoneM); plinth.position.y = 1.4;
-      // the obelisk: a tall square granite shaft, gently tapering
-      const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.85, 17, 4), stoneM);
-      shaft.rotation.y = Math.PI / 4; shaft.position.y = 1.6 + 8.5;
-      // the golden Nike: a slim figure with a raised wreath, suggested with a body + wings + ring
-      const nike = new THREE.Group();
-      const bodyF = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.42, 2.2, 8), gold); bodyF.position.y = 1.1;
-      const wingL = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.6, 0.7), gold); wingL.position.set(-0.35, 1.3, -0.1); wingL.rotation.z = 0.5;
-      const wingR = wingL.clone(); wingR.position.x = 0.35; wingR.rotation.z = -0.5;
-      const wreath = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.07, 6, 12), gold); wreath.position.set(0, 2.6, 0); wreath.rotation.x = Math.PI / 2.4;
-      nike.add(bodyF, wingL, wingR, wreath);
-      nike.position.y = 1.6 + 17;
-      mon.add(step, plinth, shaft, nike);
-      mon.position.set(host.c[0], groundHeight(host.c[0], -host.c[1]), -host.c[1]);
-      mon.traverse(o => { if (o.isMesh) o.castShadow = true; });
-      group.add(mon);
-    }
   }
 
   // --- road works: deterministic sites with fences, cones, spoil and hi-vis workers --------
