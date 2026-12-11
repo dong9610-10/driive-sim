@@ -239,6 +239,40 @@ export function makeShelters(count) {
   ], count);
 }
 
+// 4b. 한국 버스 승차대 — 뒤쪽 기둥 셋이 받치는 넓은 지붕(4.4m), 뒷유리와 왼쪽 옆유리, 긴 의자,
+// 지붕 앞에 매달린 버스정보안내기(BIS) 화면, 오른쪽 끝 노선도 판. 앞(+Z)이 차도 쪽이다.
+// 부품 순서는 makeShelters와 같다(4번이 유리: 넘어지면 깨진다). 5번은 노선도 판.
+export function makeKoreanShelters(count) {
+  const W = 4.4, D = 1.6, H = 2.7;
+  const frame = [];
+  for (const x of [-W / 2 + 0.12, 0, W / 2 - 0.12]) {
+    const post = new THREE.BoxGeometry(0.12, H, 0.12); post.translate(x, H / 2, -D / 2 + 0.1); frame.push(post);
+  }
+  const beam = new THREE.BoxGeometry(W, 0.1, 0.1); beam.translate(0, H - 0.1, -D / 2 + 0.1); frame.push(beam);
+  // 버스정보안내기: 지붕 앞쪽에 매달린 검은 화면 + 걸이
+  const bis = new THREE.BoxGeometry(1.2, 0.34, 0.1); bis.translate(-0.6, H - 0.42, D / 2 - 0.2); frame.push(bis);
+  for (const x of [-1.1, -0.1]) { const hang = new THREE.BoxGeometry(0.04, 0.2, 0.04); hang.translate(x, H - 0.15, D / 2 - 0.2); frame.push(hang); }
+  const geomFrame = merge(frame);
+  const geomRoof = new THREE.BoxGeometry(W + 0.4, 0.12, D + 0.35); geomRoof.translate(0, H + 0.04, 0.05);
+  const seat = new THREE.BoxGeometry(2.8, 0.07, 0.38); seat.translate(-0.4, 0.45, -D / 2 + 0.38);
+  const geomBench = merge([seat]);
+  const legs = [];
+  for (const x of [-1.6, 0.8]) { const leg = new THREE.BoxGeometry(0.07, 0.45, 0.32); leg.translate(x, 0.225, -D / 2 + 0.38); legs.push(leg); }
+  const geomBenchLegs = merge(legs);
+  const back = new THREE.BoxGeometry(W - 0.3, H - 0.45, 0.02); back.translate(0, (H - 0.45) / 2 + 0.12, -D / 2 + 0.03);
+  const side = new THREE.BoxGeometry(0.02, H - 0.45, D - 0.3); side.translate(-W / 2 + 0.05, (H - 0.45) / 2 + 0.12, -0.05);
+  const geomGlass = merge([back, side]);
+  const panel = new THREE.BoxGeometry(0.1, 1.8, 1.1); panel.translate(W / 2 - 0.08, 1.25, -0.15);
+  return instancedGroup([
+    {geom: geomFrame, material: MAT.greyMetal},
+    {geom: geomRoof, material: MAT.roof},
+    {geom: geomBench, material: MAT.wood},
+    {geom: geomBenchLegs, material: MAT.darkMetal},
+    {geom: geomGlass, material: MAT.glass},
+    {geom: panel, material: MAT.signBlue},
+  ], count);
+}
+
 // ===========================================================================
 // 5. BIKE RACKS — a row of inverted-U "Sheffield" stands. ~90 tris. The bar of each hoop
 // runs along X; a rack of 3 hoops sits along X at rotY=0, so rotY aligns it to the kerb.

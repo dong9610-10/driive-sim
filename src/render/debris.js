@@ -156,7 +156,8 @@ export function createDestruction(groundAt = () => 0) {
     qy.setFromAxisAngle(UP, ref.rotY ?? 0);
     q.multiply(qy);
     v.set(ref.x, ref.y, ref.z);
-    s.setScalar(ref.scale ?? 1);
+    // 가로수(은행·느티)는 축마다 크기가 다르다.
+    if (ref.scaleV) s.set(ref.scaleV[0], ref.scaleV[1], ref.scaleV[2]); else s.setScalar(ref.scale ?? 1);
     return m.compose(v, q, s);
   }
 

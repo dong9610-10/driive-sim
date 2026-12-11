@@ -19,6 +19,8 @@ data/city.json  ->  src/world/model.js  ->  renderer     (src/render/)
 
 One table, in `model.js`, exported as `ROAD_KINDS`. Widths are the full carriageway in metres, centred on the OSM polyline.
 
+When the OSM way carries `lanes`, the width is `lanes × LANE_WIDTH` (3.25 m, the Korean urban lane), plus 0.5 m for a two-way road of four or more lanes (the centre lines), clamped to `[0.6 × table width, MAX_LANE_ROAD]` (22 m). This is `roadWidth(road, spec)` in `model.js` and it is the only width anyone uses: the edge's `width` field already holds it. `laneCount(edge)` (exported) gives the lane count the renderer paints — the tag when present, otherwise `round(width / 3.3)`.
+
 | kind | width | drivable | pedestrian zone |
 |---|---|---|---|
 | `primary` | 12.0 | yes | no |
@@ -38,11 +40,12 @@ One table, in `model.js`, exported as `ROAD_KINDS`. Widths are the full carriage
 `buildWorld(city)` returns:
 
 - `bounds` — `{minX, minY, maxX, maxY}` over every feature, so both sides agree where the world ends.
-- `edges` — one per drivable road: `{id, a, b, pts, kind, width, oneway, pedestrianZone, length, osmBridge, osmTunnel, osmLayer}`. `a` and `b` are node ids; `pts` is the polyline in metres. The `osm*` fields preserve source tags where available, otherwise `null`; they do not themselves supply a deck height or guarantee a grade-separated graph.
+- `edges` — one per drivable road: `{id, a, b, pts, kind, width, lanes, oneway, pedestrianZone, length, osmBridge, osmTunnel, osmLayer}`. `lanes` is the OSM tag or `null`. `a` and `b` are node ids; `pts` is the polyline in metres. The `osm*` fields preserve source tags where available, otherwise `null`; they do not themselves supply a deck height or guarantee a grade-separated graph.
 - `nodes` — `{id, x, y, edges}`, welded from shared endpoints. Two road ends within `WELD` (0.5 m) are the same junction.
 - `buildings` — `{id, pts, h, aabb}` where `aabb` is `{minX, minY, maxX, maxY}`.
 - `grid` — a uniform spatial hash over building AABBs, cell `GRID` (32 m), with `grid.near(x, y, r)` returning candidate buildings. 6,196 buildings cannot be tested per frame; the broad phase is not optional.
 - `trees`, `lamps`, `water`, `green` — passed through from the source untouched.
+- `busStops` (`[x, y]`), `pois` (`{p: [x, y], cat}`, a category only — clinic, dentist, pharmacy, cafe, restaurant, bar, school, bank, mart, beauty, bakery, shop — never a brand) and `complexes` (`{name, pts}`, named `landuse=residential` apartment complexes) — passed through from `city.json`, empty arrays when absent. The renderer stands bus shelters on `busStops`; the others are for building dressing.
 - `boundary` — the Bansong-dong legal-dong polygon when `city.json` carries one (`city.boundary`, written by `tools/fetch-city.mjs` from `public/data/bansong-boundary.json`), otherwise `null`. `{ring, inside(x, y), distance(x, y, limit), sdf(x, y, limit), nearest(), raster, forestRing, notice, push, forestFrom, forestDepth, clip}`. Distances are metres measured outward from the boundary line (negative inside), all from `src/world/boundary.js`. Roads stop `clip` (65 m) outside; the car is told to turn back past `notice` (20 m) and pushed in past `push` (40 m); the collision wood `forest` stands from `forestFrom` (72 m) for `forestDepth` (9 m) and replaces the rectangular ring around `bounds`. `forestRing` is the 72 m contour: the renderer plants its visible forest on it and the maps shade outside it, so the wood that is drawn is the wood that stops the car. `bounds` is stretched to contain the wood.
 
 > The road graph exists for the simulation: pedestrians walk it, cops chase along it, traffic follows it. The renderer is free to ignore `nodes` entirely and draw `edges` as ribbons. Nothing in the model knows about Three.js, and nothing in it may.

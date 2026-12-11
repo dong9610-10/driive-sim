@@ -22,6 +22,26 @@ export const ROAD_KINDS = {
   elevator: {width: 0, drivable: false, pedestrianZone: false},
 }
 
+/**
+ * OSM `lanes`가 있으면 그 차로 수로 폭을 정한다(차로당 LANE_WIDTH m). 반송동 큰길은 상하행이 따로
+ * 그려진 일방통행 두 줄이 많고, 편도 4·6차로가 태그돼 있다. 양방향 4차로 이상은 중앙선 몫을 더한다.
+ * 태그가 없으면 표의 폭을 그대로 쓴다. 너무 넓어지지 않게 MAX_LANE_ROAD m에서 자른다.
+ */
+const LANE_WIDTH = 3.25
+const MAX_LANE_ROAD = 22
+function roadWidth(road, spec) {
+  if (road.width) return road.width
+  const lanes = road.lanes
+  if (!lanes || lanes < 1 || !spec.width) return spec.width
+  const w = lanes * LANE_WIDTH + (!road.oneway && lanes >= 4 ? 0.5 : 0)
+  return Math.min(MAX_LANE_ROAD, Math.max(spec.width * 0.6, w))
+}
+/** 차로 수(그려지는 차선용): 태그가 있으면 그 값, 없으면 폭에서 추정. 양방향은 합계. */
+export function laneCount(edge) {
+  if (edge.lanes) return edge.lanes
+  return Math.max(1, Math.round(edge.width / 3.3))
+}
+
 /** Two road ends closer than this are the same junction. */
 const WELD = 0.5
 /** Broad-phase cell size in metres. 6,196 buildings cannot be tested per frame. */
@@ -414,7 +434,8 @@ export function buildWorld(city, findel = null) {
       // narrows specific streets where a real building stands inside our invented carriageway and
       // cannot be moved out of it; without honouring that here those 141 narrowings were dead data
       // and the game went on painting — and colliding with — the full twelve metres.
-      width: road.width ?? spec.width,
+      width: roadWidth(road, spec),
+      lanes: road.lanes ?? null,
       oneway: !!road.oneway,
       // Preserve raw OSM grade-separation tags. `bridge` itself is reserved for the renderer's
       // derived deck geometry; a tag alone does not tell us the bridge deck height.
@@ -619,5 +640,11 @@ export function buildWorld(city, findel = null) {
     steps: city.steps ?? [],
     fountains: city.fountains ?? [],
     squares: city.squares ?? [],
+    /** OSM 버스 정류장 점 [x, y] (렌더러가 승차대를 세운다). */
+    busStops: city.busStops ?? [],
+    /** 상점·편의시설 점 {p: [x, y], cat}. cat은 업종 분류(상호 없음): clinic, cafe, restaurant, mart 등. */
+    pois: city.pois ?? [],
+    /** 이름 있는 아파트 단지 {name, pts}(landuse=residential 폴리곤). */
+    complexes: city.complexes ?? [],
   }
 }

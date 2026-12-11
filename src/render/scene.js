@@ -13,11 +13,13 @@ import {setRefineRegions} from './terrain-mesh.js';
 import {buildBridges} from './bridges.js';
 import {groundGeometry, drapeGeometry} from './terrain-mesh.js';
 import {buildOutskirts, shadeOutskirtsGround, forestEdgeTrees} from './outskirts.js';
+import {buildRoadSigns} from './roadsigns.js';
+import {roadMarkInfo, MARK_VERTEX_HEAD, MARK_VERTEX_BODY, MARK_FRAGMENT_HEAD, MARK_FRAGMENT_BODY} from './roadmarks.js';
 import {makeCar, makeCarFleet} from './car.js';
 import {buildDecorations, buildSignals, buildCathedral} from './decor.js';
 import {propSpot, shoveClear, inFootprint, PROP_CLEAR} from './clearance.js';
 import {createSiting} from './siting.js';
-import {makeBollards, makeBins, makeBenches, makeShelters, makeBikeRacks, makeSignPosts, makePlanters, makeHydrants} from './streetprops.js';
+import {makeBollards, makeBins, makeBenches, makeShelters, makeKoreanShelters, makeBikeRacks, makeSignPosts, makePlanters, makeHydrants} from './streetprops.js';
 import {createDestruction} from './debris.js';
 import {buildTownhouseRow} from './townhouse.js';
 import {buildFindel} from './airport.js';
@@ -194,23 +196,31 @@ export function createScene(world) {
   scene.userData.parcels = parcels;
   // --- roads: one geometry of triangulated ribbons -----------------------------------------
   const landRoads = {...world, edges: world.edges.filter(e => !e.bridge)};
-  const roads = buildRoads(landRoads);
-  drapeGeometry(roads.geometry, 0.02);
+  // 한국식 노면 표시 정보(차로 수, 중앙선, 정지선, 화살표, 횡단보도). 도로 셰이더와 횡단보도 데칼이 같이 쓴다.
+  const marks = roadMarkInfo(landRoads);
+  const roads = buildRoads(landRoads, marks);
+  // 오프셋을 넘기지 않는다: 리본(+0.02)과 원판(+0.015)이 각자 높이를 지켜야 리본 위 차선이 안 깜빡인다.
+  drapeGeometry(roads.geometry);
   roads.name = 'roads';
   scene.add(roads);
   // --- sidewalks: raised kerb + pavement strip on both sides of every drivable road. Purely
   // visual (Padawan's car collides only with footprints + point obstacles, never the ground, so a
   // 0.15m lip is invisible to physics). His pedestrians already stand at half-width+1.4 — dead
   // centre of this strip — so they land on it with no re-routing. -----------------------------
-  const sidewalks = buildSidewalks(landRoads);
+  const sidewalks = buildSidewalks(landRoads, marks);
   drapeGeometry(sidewalks.geometry);
   sidewalks.name = 'sidewalks';
   scene.add(sidewalks);
   // --- road markings: centre dashes + zebra crossings, one mesh floating on the tarmac ------
-  const markings = buildMarkings(landRoads);
+  const markings = buildMarkings(landRoads, marks);
   drapeGeometry(markings.geometry, 0.05);
   markings.name = 'markings';
   scene.add(markings);
+  // --- 큰 교차로의 파란 도로 안내 표지판(OSM 도로명). 지주 기둥은 아래에서 충돌 소품으로 등록한다.
+  const roadSigns = buildRoadSigns(landRoads, marks);
+  scene.add(roadSigns.group);
+  console.info(`guide signs: ${roadSigns.count}`);
+  window.__props = Object.assign(window.__props ?? {}, {guideSigns: roadSigns.signs});
   // --- the Pont Rouge: the one landmark that gets its own structure ------------------------
   scene.add(buildBridges(world));
   scene.add(buildPontRouge(world));
@@ -302,7 +312,7 @@ export function createScene(world) {
   // The 2,467 mapped trees are sparse (~366/km²); a leafy city reads far denser. Augment with street
   // trees along frontages and fill trees inside parks — never on a carriageway, a building, in the
   // river or on top of something that is already there.
-  const treeSet = cityTrees.concat(augmentTrees(world, onRoad, siting), deadEndHorseshoes(world, siting),
+  const treeSet = cityTrees.concat(augmentTrees(world, onRoad, siting, marks), deadEndHorseshoes(world, siting),
     forestEdgeTrees(world.boundary));   // 반송동 경계 숲 가장자리 나무(없으면 빈 배열)
   console.info(`tree siting: ${siting.counts.water} rejected in water or on a bank, ` +
                `${siting.counts.park} in a park's own keep-clear discs, ${siting.counts.decor} on a ` +
@@ -369,7 +379,7 @@ export function createScene(world) {
   const signals = buildSignals(world, [...trees.props, ...lamps.props, ...furniture.props]);
   scene.add(signals.group);
   if (world.registerProps) {
-    const registered = world.registerProps([...trees.props, ...lamps.props, ...furniture.props, ...signals.props]);
+    const registered = world.registerProps([...trees.props, ...lamps.props, ...furniture.props, ...signals.props, ...roadSigns.props]);
     console.info(`obstacles: ${trees.props.length} trees + ${lamps.props.length} lamps + ` +
                  `${furniture.props.length} furniture + ${signals.props.length} signal masts registered as collidable; ${registered} point ` +
                  `obstacles in the world (the rest is the boundary forest)`);
@@ -681,60 +691,77 @@ function walkWidth(roadWidth) { return Math.max(1.2, Math.min(3.6, roadWidth * 0
 /** Does this road carry a pavement at all? Pedestrian zones are paved edge to edge already. */
 function hasWalk(e) { return !e.pedestrianZone && e.width >= 3; }
 
-function buildSidewalks(world) {
+// 보도 표면 종류(aWalk.z). 셰이더가 이 값으로 무늬를 고른다.
+const WALK_PAVE = 0, WALK_KERB = 1, WALK_MEDIAN = 2, WALK_TACTILE = 3;
+
+function buildSidewalks(world, marks = null) {
   const pos = [], idx = [], uv = [];
+  // 보도 무늬 좌표: (연석에서 잰 가로 거리 m, 진행 거리 m, 표면 종류, 띠 폭 m)
+  const walkAttr = [];
   let v = 0;
   // `flip` reverses the winding. The two sides of a street are MIRROR IMAGES, so emitting their
   // corners in the same order sends one side's face normal into the ground — and a front-facing
   // material simply does not draw it. That is why every street in the city had a pavement on
   // exactly one side: the other one was built, and culled. The geometry was never the problem.
-  const quad = (ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, u, flip) => {
+  const quad = (ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, u, flip, wa) => {
     pos.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
     uv.push(0, 0, 1, 0, 0, u, 1, u);
+    for (const w of wa) walkAttr.push(w[0], w[1], w[2], w[3]);
     if (flip) idx.push(v, v + 2, v + 1, v + 1, v + 2, v + 3);
     else idx.push(v, v + 1, v + 2, v + 1, v + 3, v + 2);
     v += 4;
   };
   /** A paved disc at kerb-top height: the pavement's round joint, mirroring the road's. */
-  const walkDisc = (cx, cy, r) => {
+  const walkDisc = (cx, cy, r, along, type, width) => {
     const SEG = 8;
     const centre = v;
     pos.push(cx, groundHeight(cx, -cy) + SIDEWALK_H, -cy);
     uv.push(0.5, 0.5);
+    walkAttr.push(width / 2, along, type, width);
     for (let k = 0; k <= SEG; k++) {
       const a = (k / SEG) * Math.PI * 2;
       const px = cx + Math.cos(a) * r, py = cy + Math.sin(a) * r;
       pos.push(px, groundHeight(px, -py) + SIDEWALK_H, -py);
       uv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
+      walkAttr.push(width / 2, along, type, width);
     }
     for (let k = 0; k < SEG; k++) idx.push(centre, centre + 1 + k, centre + 2 + k);
     v += 2 + SEG;
   };
 
   /** One length of ribbon: the kerb face standing on the carriageway edge, and the slab behind it. */
-  const ribbon = (a, b, flip) => {
+  const ribbon = (a, b, flip, type) => {
     const len = Math.hypot(b.ix - a.ix, b.iy - a.iy);
     if (len < 1e-3) return;                       // the duplicated cross-section at a bend
     const u = len / 3;
     const gia = groundHeight(a.ix, -a.iy), gib = groundHeight(b.ix, -b.iy);
     const goa = groundHeight(a.ox, -a.oy), gob = groundHeight(b.ox, -b.oy);
+    // 연석 앞면: 화강석
     quad(a.ix, gia + 0.02, -a.iy, b.ix, gib + 0.02, -b.iy,
-         a.ix, gia + SIDEWALK_H, -a.iy, b.ix, gib + SIDEWALK_H, -b.iy, u, flip);
+         a.ix, gia + SIDEWALK_H, -a.iy, b.ix, gib + SIDEWALK_H, -b.iy, u, flip,
+         [[0, a.al, WALK_KERB, 0], [0, b.al, WALK_KERB, 0], [0.13, a.al, WALK_KERB, 0], [0.13, b.al, WALK_KERB, 0]]);
+    // 윗면
     quad(a.ix, gia + SIDEWALK_H, -a.iy, a.ox, goa + SIDEWALK_H, -a.oy,
-         b.ix, gib + SIDEWALK_H, -b.iy, b.ox, gob + SIDEWALK_H, -b.oy, u, flip);
+         b.ix, gib + SIDEWALK_H, -b.iy, b.ox, gob + SIDEWALK_H, -b.oy, u, flip,
+         [[0, a.al, type, a.w], [a.w, a.al, type, a.w], [0, b.al, type, b.w], [b.w, b.al, type, b.w]]);
   };
 
+  const medianLeft = marks?.medianLeft ?? new Set();
   for (const e of world.edges) {
     if (!hasWalk(e)) continue;
     const half = e.width / 2;
     const walk = walkWidth(e.width);
     for (const side of [1, -1]) {
+      // 분리 도로의 분리대 쪽(진행 방향 왼쪽 = side 1)은 보도가 아니라 중앙분리대다. 맞은편 차도까지의
+      // 틈을 재서 그 절반을 이쪽이 채운다(나머지 절반은 맞은편 차도가 자기 왼쪽으로 채운다).
+      const isMedian = side === 1 && medianLeft.has(e.id) && world.onRoad;
       // Sample the street at a fixed pace rather than one cross-section per polyline segment. A
       // segment can be fifty metres long, and judging fifty metres of kerb by whether its MIDPOINT
       // happened to land on another road is what produced both symptoms at once: slabs marooned in
       // the middle of a carriageway, and kerb lines that vanished for half a block. At this pace the
       // ribbon stops within a couple of metres of the tarmac it must not cross.
       const samples = [];
+      let al = 0;
       for (let i = 0; i < e.pts.length - 1; i++) {
         const [x1, y1] = e.pts[i], [x2, y2] = e.pts[i + 1];
         const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
@@ -744,19 +771,26 @@ function buildSidewalks(world) {
         for (let k = 0; k <= n; k++) {
           const t = (k / n) * len;
           const px = x1 + ux * t, py = y1 + uy * t;
+          const on = (t) => world.onRoad(px + nx * t, py + ny * t, 0);
+          let w = walk, type = WALK_PAVE;
+          if (isMedian) {
+            let gap = null;
+            for (let g = 0.25; g <= 30; g += 0.5) if (on(half + g)) { gap = g - 0.25; break; }
+            if (gap !== null) { w = gap / 2 + 0.03; type = WALK_MEDIAN; }
+          }
           // the pavement's own spine: where the round joins are centred
-          const sx = px + nx * (half + walk / 2), sy = py + ny * (half + walk / 2);
+          const sx = px + nx * (half + w / 2), sy = py + ny * (half + w / 2);
           // A pavement is the OUTLINE of the road fill: paved exactly where a point is off every
           // carriageway yet within a footway's width of one. So the test runs ACROSS the strip —
           // just outside the kerb, at the spine, and just inside the far edge — and all three must
           // be clear. Judging the whole strip by its centre line let a ribbon whose inner half lay
           // on a neighbouring street survive, which is the pale bar with no kerb lying in the road.
-          const on = (t) => world.onRoad(px + nx * t, py + ny * t, 0);
-          const clear = !world.onRoad || (!on(half + 0.15) && !on(half + walk / 2) && !on(half + walk - 0.15));
+          const clear = type === WALK_MEDIAN ? w >= 0.3
+            : (!world.onRoad || (!on(half + 0.15) && !on(half + walk / 2) && !on(half + walk - 0.15)));
           samples.push({
             ix: px + nx * half, iy: py + ny * half,
-            ox: px + nx * (half + walk), oy: py + ny * (half + walk),
-            sx, sy,
+            ox: px + nx * (half + w), oy: py + ny * (half + w),
+            sx, sy, w, type, al: al + t,
             // Anything hit here is a DIFFERENT road, because this strip lies outside its own by
             // construction — and the right answer is to stop, since that gap is the mouth of a
             // junction and the ring below paves around it.
@@ -765,21 +799,24 @@ function buildSidewalks(world) {
             bend: i > 0 && k === 0,
           });
         }
+        al += len;
       }
       // Emit in RUNS of consecutive surviving samples, and only runs long enough to read as a
       // pavement — a two-metre slab of kerb standing alone is debris, and better absent.
+      // 보도와 분리대가 섞이면 끊어서 따로 낸다.
       let run = [], runLen = 0;
       const flush = () => {
         if (runLen >= SIDEWALK_MIN_RUN) {
-          for (let i = 0; i < run.length - 1; i++) ribbon(run[i], run[i + 1], side > 0);
+          for (let i = 0; i < run.length - 1; i++) ribbon(run[i], run[i + 1], side > 0, run[i].type);
           // The SAME round join the carriageway uses, on the pavement's own spine with the
           // pavement's own radius. Roads and footways built by one rule is why they now agree.
-          for (const s of run) if (s.bend) walkDisc(s.sx, s.sy, walk / 2);
+          for (const s of run) if (s.bend) walkDisc(s.sx, s.sy, s.w / 2, s.al, s.type, s.w);
         }
         run = []; runLen = 0;
       };
       for (const s of samples) {
-        if (!s.keep) { flush(); continue; }
+        if (!s.keep || (run.length && run[run.length - 1].type !== s.type)) flush();
+        if (!s.keep) continue;
         if (run.length) runLen += Math.hypot(s.ix - run[run.length - 1].ix, s.iy - run[run.length - 1].iy);
         run.push(s);
       }
@@ -849,19 +886,103 @@ function buildSidewalks(world) {
       const cx = n.x + c0 * r1, cy = n.y + s0 * r1, dx2 = n.x + c1 * r1, dy2 = n.y + s1 * r1;
       const ga = groundHeight(ax, -ay), gb = groundHeight(bx, -by);
       const gc = groundHeight(cx, -cy), gd = groundHeight(dx2, -dy2);
+      const l0 = a0 * r0, l1 = a1 * r0;
       // the kerb face, on the tarmac edge, exactly as along a straight
       quad(ax, ga + 0.02, -ay, bx, gb + 0.02, -by,
-           ax, ga + SIDEWALK_H, -ay, bx, gb + SIDEWALK_H, -by, 0.6);
+           ax, ga + SIDEWALK_H, -ay, bx, gb + SIDEWALK_H, -by, 0.6, false,
+           [[0, l0, WALK_KERB, 0], [0, l1, WALK_KERB, 0], [0.13, l0, WALK_KERB, 0], [0.13, l1, WALK_KERB, 0]]);
       quad(ax, ga + SIDEWALK_H, -ay, cx, gc + SIDEWALK_H, -cy,
-           bx, gb + SIDEWALK_H, -by, dx2, gd + SIDEWALK_H, -dy2, 0.6);
+           bx, gb + SIDEWALK_H, -by, dx2, gd + SIDEWALK_H, -dy2, 0.6, false,
+           [[0, l0, WALK_PAVE, band], [band, l0, WALK_PAVE, band], [0, l1, WALK_PAVE, band], [band, l1, WALK_PAVE, band]]);
     }
   }
+
+  // 점자블록: 횡단보도 양 끝, 연석 화강석 띠 바로 뒤에 노란 경고형 블록(깊이 0.6m, 횡단보도 폭 4m).
+  // 보도 윗면보다 5mm 높게 같은 메시에 넣는다(그리기 호출이 늘지 않는다).
+  for (const cw of (marks?.crosswalks ?? [])) {
+    if (!hasWalk(cw.edge)) continue;
+    const nx = -cw.uy, ny = cw.ux;
+    for (const sd of [1, -1]) {
+      const c0 = cw.half + 0.3, c1 = cw.half + 0.9;
+      const mx = cw.x + nx * sd * (c0 + c1) / 2, my = cw.y + ny * sd * (c0 + c1) / 2;
+      if (world.onRoad && world.onRoad(mx, my, 0)) continue;
+      const P = (across, along) => {
+        const x = cw.x + nx * sd * across + cw.ux * along, y = cw.y + ny * sd * across + cw.uy * along;
+        return [x, groundHeight(x, -y) + SIDEWALK_H + 0.006, -y];
+      };
+      const A = P(c0, -2), B = P(c1, -2), C = P(c0, 2), D = P(c1, 2);
+      quad(...A, ...B, ...C, ...D, 1, sd > 0,
+           [[0, -2, WALK_TACTILE, 0.6], [0.6, -2, WALK_TACTILE, 0.6], [0, 2, WALK_TACTILE, 0.6], [0.6, 2, WALK_TACTILE, 0.6]]);
+    }
+  }
+
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('aWalk', new THREE.Float32BufferAttribute(walkAttr, 4));
   g.setIndex(idx);
   g.computeVertexNormals();
-  const mat = new THREE.MeshStandardMaterial({color: 0x9a9690, roughness: 0.9, metalness: 0.0});
+  const mat = new THREE.MeshStandardMaterial({color: 0xffffff, roughness: 0.9, metalness: 0.0});
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nattribute vec4 aWalk; varying vec4 vWalk;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWalk = aWalk;');
+    // 분기 없이 마스크로 섞는다(roadmarks.js의 D3D 컴파일러 주의 참고).
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>
+        varying vec4 vWalk;
+        float whash(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
+        float wnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
+          return mix(mix(whash(i), whash(i+vec2(1,0)), f.x), mix(whash(i+vec2(0,1)), whash(i+vec2(1,1)), f.x), f.y); }
+        // 줄눈: 칸 크기 size(m)인 격자에서 줄눈까지의 거리 → 0(줄눈)..1, 멀면 흐려진다.
+        float wjoint(vec2 q, vec2 size, vec2 aa, float w) {
+          vec2 f = fract(q / size) * size; vec2 d = min(f, size - f);
+          vec2 j = smoothstep(vec2(w) - aa, vec2(w) + aa, d);
+          return min(j.x, j.y);
+        }`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        {
+          float across = vWalk.x, along = vWalk.y, type = floor(vWalk.z + 0.5), width = vWalk.w;
+          vec2 aa = max(fwidth(vec2(along, across)), vec2(0.002)) * 0.7;
+          float far = clamp(max(aa.x, aa.y) * 8.0, 0.0, 1.0);      // 멀어 줄눈이 픽셀보다 가늘면 흐림
+          float isKerb = step(0.5, type) * step(type, 1.5);
+          float isMed = step(1.5, type) * step(type, 2.5);
+          float isTac = step(2.5, type);
+          float isPave = step(type, 0.5);
+          // 보도블록: 40x20cm 어긋난 쌓기. 블록마다 회색 톤이 조금씩 다르다.
+          float row = floor(across / 0.2);
+          vec2 q = vec2(along + mod(row, 2.0) * 0.2, across);
+          vec2 cell = floor(q / vec2(0.4, 0.2));
+          float h = whash(cell + 17.0);
+          vec3 grey = mix(vec3(0.58, 0.58, 0.56), vec3(0.69, 0.68, 0.65), h);
+          vec3 brick = mix(vec3(0.50, 0.30, 0.25), vec3(0.60, 0.38, 0.30), h);
+          // 넓은 보도(3m 이상)는 바깥쪽 1.3m가 적갈색 띠(자전거길)
+          float band = step(3.0, width) * step(width - 1.3, across);
+          vec3 pave = mix(grey, brick, band);
+          float pj = mix(wjoint(q, vec2(0.4, 0.2), aa, 0.008), 1.0, far);
+          pave *= 0.82 + 0.18 * pj;
+          // 연석 윗면 띠(25cm)와 앞면: 밝은 화강석, 1m마다 이음.
+          float graniteN = whash(floor(vec2(along, across) * 40.0)) * 0.06;
+          vec3 granite = vec3(0.74, 0.73, 0.70) + graniteN;
+          float gj = mix(wjoint(vec2(along, 0.5), vec2(1.0, 1.0), aa, 0.006), 1.0, far);
+          granite *= 0.85 + 0.15 * gj;
+          float kerbTop = isPave * step(across, 0.25);
+          vec3 paveCol = mix(pave, granite, kerbTop);
+          // 중앙분리대: 폭 1m 넘으면(틈 2m 이상) 낮은 관목, 그보다 좁으면 콘크리트.
+          float shrubN = wnoise(vec2(along, across) * 1.7) * 0.6 + wnoise(vec2(along, across) * 5.3) * 0.4;
+          vec3 shrub = mix(vec3(0.20, 0.32, 0.14), vec3(0.34, 0.47, 0.20), shrubN);
+          vec3 concrete = vec3(0.66, 0.65, 0.62) * (0.92 + 0.08 * wnoise(vec2(along, across) * 3.0));
+          float planted = step(1.0, width) * step(0.3, across);
+          vec3 medCol = mix(concrete, mix(granite, shrub, planted), step(1.0, width));
+          // 점자블록(경고형): 노랑 + 점 돌기
+          vec2 dq = fract(vec2(along, across) / 0.075) - 0.5;
+          float dots = mix(1.0 - smoothstep(0.18, 0.3, length(dq)), 0.0, far);
+          vec3 tac = vec3(0.86, 0.68, 0.12) * (0.9 + 0.15 * dots);
+          // 연석 앞면은 옆을 봐서 반구광의 초록 바닥색을 많이 받는다: 조금 밝혀 화강석으로 보이게.
+          vec3 col = paveCol * isPave + granite * 1.2 * isKerb + medCol * isMed + tac * isTac;
+          diffuseColor.rgb = col;
+        }`);
+  };
   const mesh = new THREE.Mesh(g, mat);
   mesh.receiveShadow = true;
   return mesh;
@@ -913,8 +1034,10 @@ function buildOpenSpaceDressing(world) {
   return group;
 }
 
-function buildRoads(world) {
+function buildRoads(world, marks = null) {
   const pos = [], idx = [], uv = [];
+  // 노면 표시 속성(roadmarks.js): 리본 정점마다 (L, s, len, half)와 (차로, 코드, 정지선 a, 정지선 b)
+  const markA = [], markB = [];
   let v = 0;
 
   /**
@@ -927,23 +1050,34 @@ function buildRoads(world) {
   const disc = (cx, cy, r) => {
     const SEG = 10;
     const centre = v;
-    pos.push(cx, groundHeight(cx, -cy) + 0.02, -cy);
+    // 원판은 리본보다 5mm 낮다: 겹치는 곳에서 차선이 그려진 리본이 이긴다.
+    pos.push(cx, groundHeight(cx, -cy) + 0.015, -cy);
     uv.push(0.5, 0.5);
     for (let k = 0; k <= SEG; k++) {
       const a = (k / SEG) * Math.PI * 2;
       const px = cx + Math.cos(a) * r, py = cy + Math.sin(a) * r;
-      pos.push(px, groundHeight(px, -py) + 0.02, -py);
+      pos.push(px, groundHeight(px, -py) + 0.015, -py);
       uv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
     }
+    for (let k = 0; k < SEG + 2; k++) { markA.push(0, 0, 0, 0); markB.push(0, 0, 0, 0); }
     for (let k = 0; k < SEG; k++) idx.push(centre, centre + 1 + k, centre + 2 + k);
     v += 2 + SEG;
   };
   for (const e of world.edges) {
     const half = e.width / 2;
+    const mi = marks?.info.get(e.id);
+    let acc = 0;
     for (let i = 0; i < e.pts.length - 1; i++) {
       const [x1, y1] = e.pts[i], [x2, y2] = e.pts[i + 1];
       const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
       const nx = -dy / len * half, ny = dx / len * half;
+      // 정점 순서(왼쪽 시작, 오른쪽 시작, 왼쪽 끝, 오른쪽 끝)는 아래 pos.push와 같다. 왼쪽이 +L.
+      const s0 = acc, s1 = acc + len;
+      acc = s1;
+      for (const [L, sv] of [[half, s0], [-half, s0], [half, s1], [-half, s1]]) {
+        markA.push(L, sv, e.length ?? 0, mi ? half : 0);
+        markB.push(mi?.lanes ?? 0, mi?.code ?? 0, mi?.stopA ?? 0, mi?.stopB ?? 0);
+      }
       // Two triangles per segment, each corner LIFTED onto the terrain (+0.02 so tarmac sits just
       // above the ground mesh rather than z-fighting it). Roads now drape over the hills.
       const gLL = groundHeight(x1 + nx, -(y1 + ny)) + 0.02, gLR = groundHeight(x1 - nx, -(y1 - ny)) + 0.02;
@@ -989,6 +1123,8 @@ function buildRoads(world) {
   // World-space asphalt UVs agree wherever road ribbons overlap at a junction.
   for (let i = 0; i < pos.length / 3; i++) { uv[i * 2] = pos[i * 3] / 4; uv[i * 2 + 1] = -pos[i * 3 + 2] / 4; }
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('aMarkA', new THREE.Float32BufferAttribute(markA, 4));
+  g.setAttribute('aMarkB', new THREE.Float32BufferAttribute(markB, 4));
   g.setIndex(idx);
   g.computeVertexNormals();
   const mat = new THREE.MeshStandardMaterial({color: 0xffffff, roughness: 0.55, metalness: 0.0, map: asphaltTexture()});
@@ -996,20 +1132,23 @@ function buildRoads(world) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uWet = mat.userData.wet;
     shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vWorldR;')
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorldR = (modelMatrix * vec4(position, 1.0)).xyz;');
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWorldR;\n' + MARK_VERTEX_HEAD)
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWorldR = (modelMatrix * vec4(position, 1.0)).xyz;\n' + MARK_VERTEX_BODY);
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>
         varying vec3 vWorldR;
         float rhash(vec2 p){ p = fract(p * vec2(0.1031, 0.1030)); p += dot(p, p.yx + 33.33); return fract((p.x + p.y) * p.x); }
         float rnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
-          return mix(mix(rhash(i), rhash(i+vec2(1,0)), f.x), mix(rhash(i+vec2(0,1)), rhash(i+vec2(1,1)), f.x), f.y); }`)
+          return mix(mix(rhash(i), rhash(i+vec2(1,0)), f.x), mix(rhash(i+vec2(0,1)), rhash(i+vec2(1,1)), f.x), f.y); }
+        ${MARK_FRAGMENT_HEAD}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
-        float agg = rhash(floor(vWorldR.xz * 14.0));
-        float blotch = rnoise(vWorldR.xz * 0.11);
+        // 아스팔트: 골재 두 크기(7cm, 2cm) + 얼룩 두 겹(타일 반복이 안 보이게) + 이음 균열.
+        float agg = rhash(floor(vWorldR.xz * 14.0)) * 0.6 + rhash(floor(vWorldR.xz * 48.0)) * 0.4;
+        float blotch = rnoise(vWorldR.xz * 0.11) * 0.6 + rnoise(vWorldR.xz * 0.031) * 0.4;
         float seam = smoothstep(0.985, 1.0, rnoise(vWorldR.xz * 0.45));
-        diffuseColor.rgb *= (0.95 + agg * 0.12) * (0.97 + blotch * 0.08);
-        diffuseColor.rgb *= 1.0 - seam * 0.12;`)
+        diffuseColor.rgb *= (0.94 + agg * 0.13) * (0.95 + blotch * 0.11);
+        diffuseColor.rgb *= 1.0 - seam * 0.12;
+        ${MARK_FRAGMENT_BODY}`)
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         roughnessFactor = mix(roughnessFactor, 0.16, uWet);`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
@@ -1024,7 +1163,7 @@ function buildRoads(world) {
 // The Grand Duchess Charlotte bridge is red, and everyone in Luxembourg calls it by that
 // colour. Its OSM segments get side girders and posts so the crossing reads as THE bridge
 // rather than as tarmac over nothing. Purely additive: the deck stays a normal road.
-function buildMarkings(world) {
+function buildMarkings(world, marks = null) {
   const pos = [], idx = [];
   let v = 0;
   const quad = (cx, cz, hx, hz, ax, az) => {
@@ -1039,23 +1178,21 @@ function buildMarkings(world) {
              cxB, groundHeight(cxB, -czB) + 0.05, -czB,
              cxC, groundHeight(cxC, -czC) + 0.05, -czC,
              cxD, groundHeight(cxD, -czD) + 0.05, -czD);
-    idx.push(v, v+2, v+1, v+1, v+2, v+3); v += 4;
+    // 위에서 봤을 때 반시계(법선 +y). 예전 순서(v, v+2, v+1)는 법선이 아래를 향해 뒷면 컬링으로 전부 안 보였다.
+    idx.push(v, v+1, v+2, v+1, v+3, v+2); v += 4;
   };
-  // centre dashes on the wider drivable roads only (dashing a 4m service road looks wrong)
-  for (const e of world.edges) {
-    if (e.width < 7 || e.pedestrianZone) continue;
-    for (let i = 0; i < e.pts.length - 1; i++) {
-      const [x1, y1] = e.pts[i], [x2, y2] = e.pts[i+1];
-      const dx = x2-x1, dy = y2-y1, len = Math.hypot(dx,dy) || 1;
-      const ax = dx/len, az = dy/len;
-      for (let d = 2; d < len - 1; d += 6) {
-        const cx = x1 + ax*(d+1.5), cz = y1 + az*(d+1.5);
-        quad(cx, cz, 1.5, 0.12, ax, az); // 3m dash, 24cm wide
+  // 차선·중앙선·정지선·화살표는 도로 셰이더(roadmarks.js)가 그린다. 여기는 횡단보도만.
+  // 한국식 횡단보도: 진행 방향으로 긴 흰 막대(폭 45cm, 길이 4m)가 도로 폭 전체에 0.9m 간격으로 놓인다.
+  if (marks) {
+    for (const cw of marks.crosswalks) {
+      const nx = -cw.uy, ny = cw.ux;
+      for (let s = -cw.half + 0.55; s <= cw.half - 0.3; s += 0.9) {
+        quad(cw.x + nx * s, cw.y + ny * s, 2.0, 0.225, cw.ux, cw.uy);
       }
     }
   }
-  // zebra crossings at real nodes: a band of bars across the nearest wide road's width
-  for (const p of (world.crossings ?? [])) {
+  // (예전 방식) 노면 표시 정보가 없을 때만: 가장 가까운 넓은 도로를 가로지르는 막대
+  for (const p of (marks ? [] : (world.crossings ?? []))) {
     // find nearest drivable edge point for orientation
     let best = null, bd = 1e9;
     for (const e of world.edges) {
@@ -1078,7 +1215,8 @@ function buildMarkings(world) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setIndex(idx); g.computeVertexNormals();
-  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({color: 0xd8d6cc}));
+  // 조명을 받는 재질: 밤에 횡단보도만 빛나 보이지 않게.
+  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({color: 0xe4e2da}));
   m.renderOrder = 1;
   return m;
 }
@@ -1507,7 +1645,7 @@ function pseudo(n) { const s = Math.sin(n) * 43758.5453; return s - Math.floor(s
 // top of the road and building checks. The street trees need it as badly as the park fill does —
 // they are the ones that land on a cafe terrace or inside a bus shelter, because that is exactly
 // where the pavement rhythm puts them.
-function augmentTrees(world, onRoad, siting) {
+function augmentTrees(world, onRoad, siting, marks = null) {
   const out = [];
   const scratch = [];
   const inBuilding = (x, y) => {
@@ -1516,25 +1654,67 @@ function augmentTrees(world, onRoad, siting) {
     return false;
   };
   const ok = (x, y) => !onRoad(x, y) && !inBuilding(x, y) && siting.plantable(x, y);
-  // street trees along frontages
+  // 가로수. 한국 신도시 큰길은 양쪽 보도에 8~10m 간격으로 한 수종을 줄지어 심는다(은행나무 아니면
+  // 느티나무). 도로마다 이름(없으면 id)으로 수종을 하나 정한다. 이면도로는 한쪽씩 번갈아 16m.
+  // 점 형식: [x, y, 수종] — 1 은행나무, 2 느티나무. buildTrees가 수종으로 색과 모양을 정한다.
   const LINED = new Set(['primary', 'secondary', 'tertiary', 'residential', 'living_street']);
+  const MAJOR_ROAD = new Set(['primary', 'secondary', 'tertiary']);
+  const medianLeft = marks?.medianLeft ?? new Set();
+  const nameHash = (str) => { let h = 2166136261; for (const ch of String(str)) h = Math.imul(h ^ ch.codePointAt(0), 16777619); return (h >>> 0) / 4294967296; };
+  let streetCount = 0, medianCount = 0;
+  const medianSeen = new Set();
   for (const e of world.edges) {
     if (!LINED.has(e.kind)) continue;
-    let acc = 0, side = 1;
+    const major = MAJOR_ROAD.has(e.kind);
+    const species = nameHash(e.name ?? `edge${e.id}`) < 0.55 ? 1 : 2;
+    const spacing = major ? 9 : 16;
+    const walk = walkWidth(e.width);
+    const off0 = e.width / 2 + Math.max(0.9, Math.min(2.6, walk - 0.9));   // 보도 안쪽, 바깥 가장자리 근처
+    let acc = 0, alt = 1;
     for (let i = 0; i < e.pts.length - 1; i++) {
       const [x1, y1] = e.pts[i], [x2, y2] = e.pts[i + 1];
       const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
-      let d = 20 - acc;
+      let d = spacing - acc;
       while (d < len) {
         const px = x1 + dx / len * d, py = y1 + dy / len * d;
-        const off = (e.width / 2 + 2.6) * side;               // out on the pavement, past the kerb
-        const tx = px - dy / len * off, ty = py + dx / len * off;
-        if (ok(tx, ty)) { out.push([tx, ty]); side = -side; }
-        d += 20;
+        const sides = major ? [1, -1] : [alt];
+        for (const side of sides) {
+          // 분리 도로의 왼쪽(side 1)은 보도가 아니라 중앙분리대: 아래에서 따로 심는다.
+          if (side === 1 && medianLeft.has(e.id)) continue;
+          const off = off0 * side;
+          const tx = px - dy / len * off, ty = py + dx / len * off;
+          if (ok(tx, ty)) { out.push([tx, ty, species]); streetCount++; }
+        }
+        alt = -alt;
+        d += spacing;
       }
-      acc = (acc + len) % 20;
+      acc = (acc + len) % spacing;
+    }
+    // 중앙분리대 나무: 틈이 4m 넘는 곳에만 가운데 12m 간격. 상하행 두 간선이 같은 분리대를 공유하니
+    // 6m 격자로 중복을 거른다.
+    if (medianLeft.has(e.id)) {
+      const half = e.width / 2;
+      let acc2 = 0;
+      for (let i = 0; i < e.pts.length - 1; i++) {
+        const [x1, y1] = e.pts[i], [x2, y2] = e.pts[i + 1];
+        const dx = x2 - x1, dy = y2 - y1, len = Math.hypot(dx, dy) || 1;
+        const nx = -dy / len, ny = dx / len;
+        for (let d = 12 - acc2; d < len; d += 12) {
+          const px = x1 + dx / len * d, py = y1 + dy / len * d;
+          let gap = null;
+          for (let g = 0.25; g <= 30; g += 0.5) if (onRoad(px + nx * (half + g), py + ny * (half + g))) { gap = g - 0.25; break; }
+          if (gap === null || gap < 4) continue;
+          const tx = px + nx * (half + gap / 2), ty = py + ny * (half + gap / 2);
+          const key = `${Math.round(tx / 6)}:${Math.round(ty / 6)}`;
+          if (medianSeen.has(key)) continue;
+          medianSeen.add(key);
+          if (ok(tx, ty)) { out.push([tx, ty, 2]); medianCount++; }
+        }
+        acc2 = (acc2 + len) % 12;
+      }
     }
   }
+  console.info(`street trees: ${streetCount} along kerbs, ${medianCount} in medians`);
   // fill trees inside the bigger green polygons (grid scatter, point-in-poly)
   const inPoly = (x, y, poly) => {
     let inside = false;
@@ -1559,6 +1739,9 @@ function augmentTrees(world, onRoad, siting) {
 }
 
 const CROWN_TINTS = [0x3f6b3a, 0x4a7a41, 0x35603a, 0x567f3e, 0x2f5533, 0x6a8a3c];
+// 은행나무: 밝은 황록, 느티나무: 짙은 녹색
+const GINKGO_TINTS = [0x6f8f2e, 0x7a9933, 0x678a2b];
+const ZELKOVA_TINTS = [0x3e6534, 0x46703a, 0x38592f];
 /**
  * How many energetic hits a trunk of this scale takes before it comes down.
  *
@@ -1633,14 +1816,19 @@ function buildTrees(trees) {
     bucket.forEach((p, i) => {
       // deterministic per-tree variation keyed on position — stable across reloads
       const h = pseudo(p[0] * 0.13 + p[1] * 0.29);
-      const sc = 0.78 + h * 0.9;
+      const species = p[2] ?? 0;
+      // 가로수는 같은 해에 심어 크기가 고르다. 은행나무는 좁고 높게, 느티나무는 넓게 퍼진다.
+      const sc = species ? 0.78 + h * 0.2 : 0.78 + h * 0.9;
+      const shape = species === 1 ? [0.62, 1.2, 0.62] : species === 2 ? [0.95, 0.95, 0.95] : null;
       const rotY = pseudo(p[0] * 0.7 - p[1] * 0.3) * Math.PI * 2;
       const gy = groundHeight(p[0], -p[1]);
-      e.set(0, rotY, 0); q.setFromEuler(e); s.setScalar(sc);
+      e.set(0, rotY, 0); q.setFromEuler(e);
+      if (shape) s.set(sc * shape[0], sc * shape[1], sc * shape[2]); else s.setScalar(sc);
       pos.set(p[0], gy, -p[1]);   // plant the trunk on the terrain
       m.compose(pos, q, s);
       bark.setMatrixAt(i, m); crown.setMatrixAt(i, m); low.setMatrixAt(i, m);
-      c.set(CROWN_TINTS[Math.floor(h * CROWN_TINTS.length) % CROWN_TINTS.length]);
+      const tints = species === 1 ? GINKGO_TINTS : species === 2 ? ZELKOVA_TINTS : CROWN_TINTS;
+      c.set(tints[Math.floor(h * tints.length) % tints.length]);
       crown.setColorAt(i, c); low.setColorAt(i, c);
       if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
       if (-p[1] < minZ) minZ = -p[1]; if (-p[1] > maxZ) maxZ = -p[1];
@@ -1649,7 +1837,8 @@ function buildTrees(trees) {
         r: 0.42 * sc,                       // the trunk the player can see, not a nominal one
         hp: trunkToughness(sc),
         ref: {topple: [bark, crown, low], hide: [], glow: null,
-              i, x: p[0], y: gy, z: -p[1], rotY, scale: sc},
+              i, x: p[0], y: gy, z: -p[1], rotY, scale: sc,
+              scaleV: shape ? [sc * shape[0], sc * shape[1], sc * shape[2]] : null},
       });
     });
     bark.castShadow = true; crown.castShadow = true;
@@ -1999,7 +2188,8 @@ function buildStreetFurniture(world) {
   // pass of their own: a hydrant stands exactly where a bollard or a bin stands, a metre or so onto
   // the pavement off a street with frontage, and one shared walk to a clear spot (`propSpot`) is the
   // only thing in this file that knows how to find one.
-  const KINDS = ['bollard', 'bollard', 'bin', 'bench', 'planter', 'bike', 'sign', 'shelter', 'hydrant'];
+  // 승차대는 지어내지 않는다: OSM 버스 정류장 자리에만 세운다(아래). 그 몫은 벤치로.
+  const KINDS = ['bollard', 'bollard', 'bin', 'bench', 'planter', 'bike', 'sign', 'bench', 'hydrant'];
   const LIT = new Set(['primary', 'secondary', 'tertiary', 'residential', 'pedestrian']);
   const sites = {bollard: [], bin: [], bench: [], planter: [], bike: [], sign: [], shelter: [], hydrant: []};
   let dropped = 0, nudged = 0;
@@ -2029,6 +2219,31 @@ function buildStreetFurniture(world) {
       acc = (acc + len) % 40;
     }
   }
+  // 버스 승차대: OSM 정류장 점마다 가장 가까운 차도(폭 5.5m 이상, 25m 안) 옆 보도에, 차도를 보고 선다.
+  const koreanShelters = [];
+  for (const [bx, by] of (world.busStops ?? [])) {
+    let best = null;
+    for (const e of world.edges) {
+      if (e.width < 5.5 || e.pedestrianZone || e.bridge) continue;
+      for (let i = 0; i < e.pts.length - 1; i++) {
+        const [x1, y1] = e.pts[i], [x2, y2] = e.pts[i + 1];
+        const dx = x2 - x1, dy = y2 - y1, L2 = dx * dx + dy * dy || 1;
+        const t = Math.max(0, Math.min(1, ((bx - x1) * dx + (by - y1) * dy) / L2));
+        const px = x1 + dx * t, py = y1 + dy * t, d = Math.hypot(bx - px, by - py);
+        if (d < 25 && (!best || d < best.d)) best = {d, e, px, py, dx, dy};
+      }
+    }
+    if (!best) continue;
+    const {e, px, py} = best, len = Math.hypot(best.dx, best.dy) || 1;
+    const ux = best.dx / len, uy = best.dy / len, nx = -uy, ny = ux;
+    const s = ((bx - px) * nx + (by - py) * ny) >= 0 ? 1 : -1;
+    const off = e.width / 2 + Math.max(1.1, walkWidth(e.width) * 0.62);
+    const sx = px + nx * off * s, sy = py + ny * off * s;
+    if (world.onRoad && world.onRoad(sx, sy, 0)) continue;
+    if (koreanShelters.some(([qx, qy]) => Math.hypot(qx - sx, qy - sy) < 6)) continue;
+    koreanShelters.push([sx, sy, Math.atan2(-best.dx * s, best.dy * s)]);
+  }
+  sites.shelter = koreanShelters;
   const placed = Object.values(sites).reduce((n, a) => n + a.length, 0);
   const byKind = Object.fromEntries(Object.entries(sites).map(([k, a]) => [k, a.length]));
   console.info(`street furniture: ${placed} placed, ${nudged} moved clear of a carriageway, ` +
@@ -2071,7 +2286,7 @@ function buildStreetFurniture(world) {
   wire(sites.planter, makePlanters, 'Planter', 'planter');
   wire(sites.bike, makeBikeRacks, 'Bike rack', 'bike');
   wire(sites.sign, makeSignPosts, 'Sign', 'sign');
-  wire(sites.shelter, makeShelters, 'Shelter', 'shelter', [4]);   // part 4 is the glazing
+  wire(sites.shelter, makeKoreanShelters, 'Shelter', 'shelter', [4]);   // part 4 is the glazing
   wire(sites.hydrant, makeHydrants, 'Hydrant', 'hydrant');
   return {meshes: out, props};
 }

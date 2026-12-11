@@ -569,6 +569,8 @@ export function buildSignals(world, placed = []) {
       // 진입 차선의 가운데: 양방향이면 오른쪽 절반의 가운데, 일방이면 도로 가운데. 신호등 본체는 반드시
       // 이 위(±0.2m)에 온다. 팔이 SIG_ARM_MAX보다 길어야 닿는 자리는 후보에서 뺀다.
       const lane = edge.oneway ? 0 : half / 2;
+      // 차로 수 기반 폭(6차로 일방 19.5m)에서는 팔이 12m를 넘어야 도로 가운데에 닿는다: 폭에 맞춰 늘린다.
+      const armMax = Math.max(SIG_ARM_MAX, half + SIG_ROAD_CLEAR + 3);
       // 기둥 자리 찾기. 진입로 축 기준 좌표(s: 진행 방향, σt: 오른쪽이 +)로 후보를 깔고, 원하는 자리
       // (건너편 우측)에 가까운 순서로 아래를 모두 통과하는 첫 자리를 쓴다.
       //   - 차도 밖이면서 차가 차도 안에 있는 한 닿지 않을 만큼 떨어질 것: world.onRoad(여유 SIG_ROAD_CLEAR)
@@ -585,7 +587,7 @@ export function buildSignals(world, placed = []) {
           for (let s = sMin; s <= sMax; s += 1) {
             for (let t = half + SIG_ROAD_CLEAR; t <= half + tMax; t += 0.5) {
               const lat = side * t, armLen = Math.abs(lat - lane) + 0.4;
-              if (armLen > SIG_ARM_MAX) continue;
+              if (armLen > armMax) continue;
               cands.push({x: node.x + vx * s + rx * lat, y: node.y + vy * s + ry * lat, lat, armLen,
                 cost: Math.abs(s - d) * (penalty ? 0.3 : 1) + 1.5 * Math.abs(t - tWant) + penalty});
             }
